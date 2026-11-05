@@ -537,10 +537,10 @@ document.getElementById("projModal").addEventListener("click", (e) => {
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeProjModal(); });
 
-async function load() {
+async function load(force = false) {
   document.getElementById("error").innerHTML = "";
   try {
-    const res = await fetch("/api/report");
+    const res = await fetch(`/api/report${force ? "?force=1" : ""}`);
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || res.statusText);
     render(data.report);
@@ -566,7 +566,7 @@ async function logToday() {
   }
 }
 
-document.getElementById("refreshBtn").addEventListener("click", () => { load(); loadProjects(true); });
+document.getElementById("refreshBtn").addEventListener("click", () => { load(true); loadProjects(true); });
 document.getElementById("logBtn").addEventListener("click", logToday);
 load();
 loadProjects();

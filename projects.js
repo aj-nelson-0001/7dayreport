@@ -139,8 +139,16 @@ function docPriority(name) {
 
 // ---------- per-project scan ----------
 
-/** Newest mtime of files under dir (depth ≤ 2, build/vendor dirs pruned). */
-async function newestFile(dir) {
+/**
+ * Newest mtime of files under dir (depth ≤ 2, build/vendor dirs pruned).
+ *
+ * `statDepth` bounds which files are stat'ed: every file is still counted (the
+ * "files" fact stays exact), but only those at or above the depth are asked
+ * for an mtime. Git repos pass 1 — the commit date already anchors activity,
+ * and the top level is where README/STATE work shows up — which skips the
+ * bulk of the syscalls in deep trees. Non-git dirs stat everything.
+ */
+async function newestFile(dir, { statDepth = 2 } = {}) {
   let best = null;
   let files = 0;
   const walk = async (d, depth) => {
@@ -158,6 +166,7 @@ async function newestFile(dir) {
       }
       if (!e.isFile()) continue;
       files++;
+      if (depth > statDepth) continue;
       try {
         const st = await stat(path.join(d, e.name));
         if (!best || st.mtimeMs > best.mtimeMs) best = st;
@@ -215,43 +224,49 @@ async function scanDocs(dir) {
 /** Scan one project directory into its facts + doc summaries. */
 async function scanProject(root, name) {
   const dir = path.join(root, name);
-  const hasGit = await git(dir, "rev-parse", "--is-inside-work-tree").then((v) => v === "true");
+  // One status call is also the repo test: porcelain v2 reports the branch and
+  // ahead/behind as header lines, so `rev-parse`, `branch --show-current` and
+  // `status --porcelain` collapse into a single spawn.
+  const statusRaw = await git(dir, "status", "--porcelain=v2", "--branch");
+  const hasGit = statusRaw !== null;
 
   let gitFacts = null;
   let lastCommitSubject = null;
   if (hasGit) {
-    const [branch, logLine, dirtyRaw, countRaw, recentRaw, firstRaw, remote] = await Promise.all([
-      git(dir, "branch", "--show-current"),
-      git(dir, "log", "-1", "--format=%ad%x09%s", "--date=short"),
-      git(dir, "status", "--porcelain"),
-      git(dir, "rev-list", "--count", "HEAD"),
+    const [logRaw, countRaw, firstRaw, remote] = await Promise.all([
       git(dir, "log", "-3", "--format=%ad%x09%s", "--date=short"),
+      git(dir, "rev-list", "--count", "HEAD"),
       git(dir, "log", "--reverse", "--format=%ad", "--date=short", "--max-count=1"),
       git(dir, "config", "--get", "remote.origin.url"),
     ]);
 
-    const [lastDate, ...rest] = (logLine || "").split("\t");
-    lastCommitSubject = rest.join("\t") || null;
+    const statusLines = statusRaw.split("\n").filter(Boolean);
+    const headLine = statusLines.find((l) => l.startsWith("# branch.head "));
+    const rawBranch = headLine ? headLine.slice("# branch.head ".length).trim() : "";
+    const branch = rawBranch && rawBranch !== "(detached)" ? rawBranch : null;
+    // Everything that is not a `# ` header is a changed/untracked entry.
+    const dirty = statusLines.filter((l) => !l.startsWith("# ")).length;
+
+    const logLines = (logRaw || "").split("\n").filter(Boolean);
+    const [lastDate, ...lastRest] = (logLines[0] || "").split("\t");
+    lastCommitSubject = lastRest.join("\t") || null;
 
     gitFacts = {
-      branch: branch || null,
-      lastCommitDate: logLine ? lastDate : null,
+      branch,
+      lastCommitDate: lastDate || null,
       lastCommitSubject,
-      dirty: dirtyRaw ? dirtyRaw.split("\n").filter(Boolean).length : 0,
+      dirty,
       commits: countRaw ? Number(countRaw) : null,
       firstCommitDate: firstRaw || null,
       remote: remote ? remote.replace(/^git@([^:]+):/, "github.com/").replace(/^https?:\/\//, "").replace(/\.git$/, "") : null,
-      recentCommits: (recentRaw || "")
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => {
-          const [date, ...s] = line.split("\t");
-          return { date, subject: s.join("\t") };
-        }),
+      recentCommits: logLines.slice(0, 3).map((line) => {
+        const [date, ...s] = line.split("\t");
+        return { date, subject: s.join("\t") };
+      }),
     };
   }
 
-  const fsFacts = await newestFile(dir);
+  const fsFacts = await newestFile(dir, hasGit ? { statDepth: 1 } : {});
   const { docs, readmeDescription } = await scanDocs(dir);
 
   // Activity = the newest signal we have (git or file mtime).

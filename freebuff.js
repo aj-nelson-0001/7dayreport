@@ -40,9 +40,24 @@ export const HISTORY_FILE =
 
 // ---------- auth ----------
 
-/** Read the auth token from the OS keychain (Linux Secret Service via secret-tool). */
-export async function readToken() {
+// The keychain read costs a subprocess (~30-40 ms) and blocks on a locked
+// keyring, so a long-lived server should not pay it per request. The token is
+// cached per process; a 401 forces one fresh read (see fetchLive).
+let tokenCache = null;
+
+/** Drop the cached token so the next readToken() asks the keychain again. */
+export function forgetToken() {
+  tokenCache = null;
+}
+
+/**
+ * Read the auth token from the OS keychain (Linux Secret Service via
+ * secret-tool). Cached after the first successful read; pass `fresh: true` to
+ * bypass the cache.
+ */
+export async function readToken({ fresh = false } = {}) {
   if (process.env.FREEBUFF_TOKEN) return process.env.FREEBUFF_TOKEN.trim();
+  if (!fresh && tokenCache) return tokenCache;
   try {
     const { stdout } = await execFileAsync(
       "secret-tool",
@@ -51,6 +66,7 @@ export async function readToken() {
     );
     const token = stdout.trim();
     if (!token) throw new Error("empty token");
+    tokenCache = token;
     return token;
   } catch (err) {
     throw new Error(
@@ -73,7 +89,9 @@ export async function apiGet(token, pathname) {
   });
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`${pathname} -> HTTP ${res.status}: ${text.slice(0, 200)}`);
+    const err = new Error(`${pathname} -> HTTP ${res.status}: ${text.slice(0, 200)}`);
+    err.status = res.status; // lets callers react to 401 (stale token)
+    throw err;
   }
   try {
     return JSON.parse(text);
@@ -83,13 +101,27 @@ export async function apiGet(token, pathname) {
 }
 
 /** Fetch both live endpoints in parallel. */
-export async function fetchLive(token = null) {
-  const t = token || (await readToken());
+async function fetchPair(token) {
   const [session, streak] = await Promise.all([
-    apiGet(t, "/api/v1/freebuff/session"),
-    apiGet(t, "/api/v1/freebuff/streak"),
+    apiGet(token, "/api/v1/freebuff/session"),
+    apiGet(token, "/api/v1/freebuff/streak"),
   ]);
   return { fetchedAt: new Date().toISOString(), session, streak };
+}
+
+/**
+ * Fetch both live endpoints, retrying once with a fresh keychain read if a
+ * cached token has been rotated out from under us.
+ */
+export async function fetchLive(token = null) {
+  if (token) return fetchPair(token);
+  try {
+    return await fetchPair(await readToken());
+  } catch (err) {
+    if (err.status !== 401) throw err;
+    forgetToken();
+    return fetchPair(await readToken({ fresh: true }));
+  }
 }
 
 // ---------- day/date helpers ----------

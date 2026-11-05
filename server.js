@@ -8,7 +8,7 @@
  *
  * Routes:
  *   GET  /               → public/index.html
- *   GET  /api/report     → { report } — 7-day summary (live fetch + history)
+ *   GET  /api/report     → { report } — 7-day summary (live fetch + history; cached ~30s, ?force=1 bypasses)
  *   POST /api/log        → capture a snapshot now (upsert today), returns report
  *   GET  /api/history    → raw history rows (debug/inspection)
  *   GET  /api/projects   → { projects } — progress across ~/Projects (cached ~60s)
@@ -98,10 +98,31 @@ function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj, null, 2));
 }
 
-async function buildReportFromLive() {
-  const live = await fetchLive();
-  const history = await loadHistory();
-  return buildReport(history, live);
+// A report costs one keychain read plus two API round trips (~0.3-0.6s), and
+// the numbers only move when a snapshot lands or the account is used — so
+// serve a short-lived copy instead of recomputing on every page load.
+// Concurrent callers share one in-flight build, like the projects cache.
+const REPORT_CACHE_MS = Number(process.env.REPORT_CACHE_MS || 30000);
+const reportCache = { at: 0, data: null, pending: null };
+
+async function buildReportFromLive({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && reportCache.data && now - reportCache.at < REPORT_CACHE_MS) {
+    return reportCache.data;
+  }
+  if (!reportCache.pending) {
+    reportCache.pending = (async () => {
+      const live = await fetchLive();
+      const history = await loadHistory();
+      const report = buildReport(history, live);
+      reportCache.data = report;
+      reportCache.at = Date.now();
+      return report;
+    })().finally(() => {
+      reportCache.pending = null;
+    });
+  }
+  return reportCache.pending;
 }
 
 const MIME = {
@@ -119,7 +140,9 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/report" && req.method === "GET") {
       try {
-        sendJson(res, 200, { report: await buildReportFromLive() });
+        // force=1 bypasses the ~30s cache (used by the Refresh button).
+        const force = url.searchParams.get("force") === "1";
+        sendJson(res, 200, { report: await buildReportFromLive({ force }) });
       } catch (err) {
         sendJson(res, 502, { error: String(err.message || err) });
       }
@@ -129,7 +152,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/log" && req.method === "POST") {
       try {
         await captureSnapshot();
-        sendJson(res, 200, { report: await buildReportFromLive(), logged: true });
+        sendJson(res, 200, { report: await buildReportFromLive({ force: true }), logged: true });
       } catch (err) {
         sendJson(res, 502, { error: String(err.message || err), logged: false });
       }
