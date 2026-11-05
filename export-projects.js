@@ -203,4 +203,4 @@ ${rows}
 `;
 
 await writeFile(OUT, html, "utf8");
-console.log(`wrote ${OUT} (${html.length} bytes, ${data.projects.length} projects)`);
+console.log(`wrote ${OUT} (${Buffer.byteLength(html, "utf8")} bytes, ${data.projects.length} projects)`);

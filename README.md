@@ -33,6 +33,8 @@ node snapshot.js          # capture today's snapshot into data/history.jsonl
                           # (also records a compact projects row into
                           #  data/projects-history.jsonl)
 node snapshot.js --quiet  # same, silent
+node backfill-streak.js   # fill days the logger missed with streak-derived rows
+                          # (activity + streak only — never spend/balance)
 node export-projects.js  # write public/projects.html — a static snapshot of
                           # the project list (served at /projects.html)
 ./7dayreport.sh          # one-shot: snapshot today, start the server if
@@ -55,15 +57,22 @@ crontab -e
 ```
 
 ```cron
-# Log Freebuff state once a day at 09:15.
+# Log Freebuff state at 09:15, then retry at 13:15/17:15/21:15 as catch-up.
+# Snapshots upsert by calendar day, so extra runs are free and a later retry
+# recovers a day missed because the machine was off or the login keyring was
+# still locked when cron fired.
 # DBUS_SESSION_BUS_ADDRESS is required: cron runs outside your login session,
 # so `secret-tool` cannot reach the keychain without it and the logger fails
 # with "Cannot autolaunch D-Bus without X11 $DISPLAY". Replace 1000 with your
 # uid if different (`id -u`).
-15 9 * * * DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /usr/bin/node /home/andy/Projects/7dayreport/snapshot.js --quiet >> /home/andy/Projects/7dayreport/data/cron.log 2>&1
+15 9,13,17,21 * * * DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus /usr/bin/node /home/andy/Projects/7dayreport/snapshot.js --quiet >> /home/andy/Projects/7dayreport/data/cron.log 2>&1
 ```
 
-### systemd user timer (no cron daemon needed)
+### systemd user timer (recommended — no cron daemon needed)
+
+`Persistent=true` replays a run missed because the machine was off at the
+scheduled time, and the four daily slots retry a run that failed because the
+login keyring was still locked. Runs are upserts, so extra slots cost nothing.
 
 `~/.config/systemd/user/7dayreport-log.service`:
 
@@ -73,6 +82,7 @@ Description=Freebuff 7-day snapshot logger
 
 [Service]
 Type=oneshot
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 ExecStart=/usr/bin/node /home/andy/Projects/7dayreport/snapshot.js --quiet
 ```
 
@@ -84,6 +94,9 @@ Description=Daily Freebuff snapshot
 
 [Timer]
 OnCalendar=*-*-* 09:15:00
+OnCalendar=*-*-* 13:15:00
+OnCalendar=*-*-* 17:15:00
+OnCalendar=*-*-* 21:15:00
 Persistent=true
 
 [Install]
@@ -93,7 +106,11 @@ WantedBy=timers.target
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now 7dayreport-log.timer
+systemctl --user list-timers 7dayreport-log.timer   # shows the next run
 ```
+
+If you switch to the timer, drop the cron line so the two don't double-run
+(harmless, but noisy in `data/cron.log`).
 
 ## Auth
 
@@ -129,6 +146,9 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 - `export-projects.js` — writes `public/projects.html`, a standalone HTML
   export of the current project list (same scanner as `/api/projects`)
 - `snapshot.js` — daily logger CLI (Freebuff state + projects progress row)
+- `backfill-streak.js` — writes `source: "streak-backfill"` rows for days with
+  no snapshot: streak length derived from the newest real snapshot, `session`
+  left null so the day never counts as having spend data
 - `7dayreport.sh` — one-shot launcher (snapshot → server if needed → open browser)
 - `public/index.html` — dashboard UI (projects panel: filter chips, sort,
   text search, detail modal, snapshot deltas)

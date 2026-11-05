@@ -29,6 +29,8 @@
   header.top { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
   h1 { font-size: 24px; margin: 0; }
   .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .logger { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .logger b { font-weight: 600; }
   .actions { display: flex; gap: 8px; }
   button {
     background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
@@ -150,6 +152,8 @@
 
   <div id="error"></div>
 
+  <div class="logger" id="logger" style="display:none"></div>
+
   <div class="cards" id="cards" style="display:none"></div>
 
   <section class="panel" id="stripPanel" style="display:none">
@@ -210,6 +214,26 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":
 const ago = (days) => days === null || days === undefined ? "never"
   : days === 0 ? "today" : days === 1 ? "yesterday" : `${days}d ago`;
 
+function renderLogger(log) {
+  const el = document.getElementById("logger");
+  if (!log) { el.style.display = "none"; return; }
+  const tone = { ok: "var(--good)", due: "var(--warn)", stale: "var(--bad)" }[log.status] || "var(--muted)";
+  const word = { ok: "healthy", due: "today not logged yet", stale: "no recent snapshot — daily job failing?" }[log.status] || log.status;
+  const last = log.lastCapturedAt
+    ? `${new Date(log.lastCapturedAt).toLocaleString()}${typeof log.hoursSinceLastLog === "number" ? ` (${log.hoursSinceLastLog}h ago)` : ""}`
+    : "never";
+  const parts = [
+    `<b style="color:${tone}">● logger ${word}</b>`,
+    `last snapshot <b>${last}</b>`,
+    `${log.loggedDaysInWindow}/${log.expectedDays} days with numbers`,
+  ];
+  if (log.backfilledDays?.length) {
+    parts.push(`${log.backfilledDays.length} day${log.backfilledDays.length === 1 ? "" : "s"} derived from streak`);
+  }
+  el.style.display = "";
+  el.innerHTML = parts.join(" · ");
+}
+
 function bar(label, used, limit) {
   const p = pct(used, limit);
   const cls = p >= 90 ? "danger" : p >= 70 ? "warn" : "";
@@ -224,6 +248,8 @@ function render(report) {
 
   document.getElementById("sub").textContent =
     `Window ${report.window[0]} → ${report.window[6]} · ${report.timeZone} · generated ${new Date(report.generatedAt).toLocaleString()}`;
+
+  renderLogger(report.logger);
 
   // Cards
   const cards = document.getElementById("cards");
@@ -251,11 +277,14 @@ function render(report) {
     const dow = DOW[new Date(d.day + "T12:00:00Z").getUTCDay()];
     let badge;
     if (d.recorded) badge = `<span class="badge recorded">logged</span>`;
+    else if (d.backfilled) badge = `<span class="badge streak" title="no snapshot was captured that day; streak length is derived from the newest snapshot">derived</span>`;
     else if (d.active) badge = `<span class="badge streak">streak</span>`;
     else badge = `<span class="badge pend">no data</span>`;
     const nums = d.recorded
       ? `spent <b>${fmt(d.spent)}</b><br/>balance <b>${fmt(d.balance)}</b>`
-      : (d.active ? `<span class="muted">active (streak)</span>` : `<span class="muted">—</span>`);
+      : d.backfilled
+        ? `streak <b>${fmt(d.streakOnDay)}</b><br/><span class="muted">no snapshot</span>`
+        : (d.active ? `<span class="muted">active (streak)</span>` : `<span class="muted">—</span>`);
     return `<div class="day ${d.active ? "active" : "inactive"} ${d.isToday ? "today" : ""}">
       <div class="dot"></div>
       <div class="dow">${dow}</div>

@@ -278,21 +278,34 @@ export function buildReport(historyMap, live) {
 
     const active = streakCovered || snapActive;
     const s = snap?.session || null;
+    // A row only carries real spend/balance numbers if it captured a session.
+    // Streak-backfilled rows (see backfill-streak.js) have no session, so they
+    // prove activity but never count as "recorded".
+    const recorded = !!snap && !!snap.session;
 
     return {
       day,
       isToday: day === today,
       active,
       source: snapActive && streakCovered ? "both" : snapActive ? "snapshot" : streakCovered ? "streak" : "none",
-      recorded: !!snap,
+      recorded,
+      backfilled: !!snap && snap.source === "streak-backfill",
       capturedAt: snap?.capturedAt || null,
       streakBonus: active ? dailyBonus : 0,
+      // Streak length on that day: from a backfilled row, else derived from the
+      // live run (streakLen - days since the last usage day).
+      streakOnDay:
+        typeof snap?.streakOnDay === "number"
+          ? snap.streakOnDay
+          : streakCovered
+            ? streakLen - daysBetween(day, lastUsage)
+            : null,
       // Real per-day numbers only when a snapshot exists:
-      spent: snap ? num(s?.freebucks?.daily?.spent) : null,
-      dailyLimit: snap ? num(s?.freebucks?.daily?.limit) : null,
-      dailyRemaining: snap ? num(s?.freebucks?.daily?.remaining) : null,
-      balance: snap ? totalBalance(s) : null,
-      freeWindows: snap ? summarizeWindows(s?.freeWindows) : null,
+      spent: recorded ? num(s?.freebucks?.daily?.spent) : null,
+      dailyLimit: recorded ? num(s?.freebucks?.daily?.limit) : null,
+      dailyRemaining: recorded ? num(s?.freebucks?.daily?.remaining) : null,
+      balance: recorded ? totalBalance(s) : null,
+      freeWindows: recorded ? summarizeWindows(s?.freeWindows) : null,
       todayUsed: snap ? !!snap.streak?.todayUsed : null,
     };
   });
@@ -302,8 +315,8 @@ export function buildReport(historyMap, live) {
   const recordedSpend = days.filter((d) => d.recorded && typeof d.spent === "number");
   const totalSpentRecorded = recordedSpend.reduce((acc, d) => acc + (d.spent || 0), 0);
 
-  // Newest snapshot (prefer today's, else latest in map) → current position.
-  const newest = historyMap.get(today) || latestSnapshot(historyMap) || null;
+  // Newest snapshot (prefer today's, else latest real snapshot) → current position.
+  const newest = (historyMap.get(today)?.session ? historyMap.get(today) : latestSnapshot(historyMap)) || null;
   const curSession = newest?.session || live.session || null;
   const curStreak = newest?.streak || live.streak || null;
 
@@ -337,6 +350,8 @@ export function buildReport(historyMap, live) {
       prices: curSession?.freebucks?.prices || {},
       priceNotices: curSession?.freebucks?.priceNotices || {},
     },
+    // Logger health, derived from local history only (cron or systemd alike).
+    logger: buildLoggerStatus(historyMap, days),
     source: {
       liveFrom: live.fetchedAt,
       historyDays: historyMap.size,
@@ -350,9 +365,35 @@ export function buildReport(historyMap, live) {
   };
 }
 
+function buildLoggerStatus(historyMap, days) {
+  let last = null;
+  for (const snap of historyMap.values()) {
+    if (!snap.session || !snap.capturedAt) continue;
+    if (!last || snap.capturedAt > last.capturedAt) last = snap;
+  }
+  const ageHours = last ? (Date.now() - Date.parse(last.capturedAt)) / 3600000 : null;
+  const todayLogged = !!days.find((d) => d.isToday)?.recorded;
+  // "ok" — today has numbers; "due" — today's run hasn't landed yet but the
+  // last one is recent; "stale" — nothing logged for over a day (job failing).
+  const status = todayLogged ? "ok" : ageHours !== null && ageHours <= 25 ? "due" : "stale";
+  return {
+    lastLoggedDay: last?.day || null,
+    lastCapturedAt: last?.capturedAt || null,
+    hoursSinceLastLog: ageHours === null ? null : Math.round(ageHours * 10) / 10,
+    todayLogged,
+    loggedDaysInWindow: days.filter((d) => d.recorded).length,
+    expectedDays: days.length,
+    missingDays: days.filter((d) => !d.recorded).map((d) => d.day),
+    backfilledDays: days.filter((d) => d.backfilled).map((d) => d.day),
+    status,
+  };
+}
+
 function latestSnapshot(historyMap) {
   let best = null;
   for (const snap of historyMap.values()) {
+    // Streak-backfilled rows have no session and cannot describe "now".
+    if (!snap.session) continue;
     if (!best || snap.day > best.day) best = snap;
   }
   return best;
