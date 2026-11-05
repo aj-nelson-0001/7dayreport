@@ -129,7 +129,7 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 | Route | Method | Returns |
 |---|---|---|
 | `/` | GET | dashboard UI |
-| `/api/report` | GET | `{ report }` — 7-day summary (live + history; cached ~30s, `?force=1` skips the cache) |
+| `/api/report` | GET | `{ report, cache }` — 7-day summary (live + history; cached ~30s, `?force=1` skips the cache; `cache.ageMs` says how old the served copy is) |
 | `/api/log` | POST | capture snapshot now, returns updated `{ report }` |
 | `/api/history` | GET | raw history rows (inspection) |
 | `/api/projects` | GET | `{ projects }` — progress across `~/Projects` (git facts + doc summaries, cached ~60s; `?force=1` rescans) |

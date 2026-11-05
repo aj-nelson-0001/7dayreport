@@ -243,11 +243,15 @@ function bar(label, used, limit) {
   </div>`;
 }
 
-function render(report) {
+function render(report, cache) {
   const t = report.totals, c = report.current, src = report.source;
 
+  // The server serves a ~30s cached copy, so say how old these numbers are
+  // rather than letting a cached render read as live.
+  const ageSecs = Math.round((cache?.ageMs || 0) / 1000);
+  const cachedTxt = ageSecs >= 1 ? ` · cached ${ageSecs}s ago — Refresh re-fetches` : "";
   document.getElementById("sub").textContent =
-    `Window ${report.window[0]} → ${report.window[6]} · ${report.timeZone} · generated ${new Date(report.generatedAt).toLocaleString()}`;
+    `Window ${report.window[0]} → ${report.window[6]} · ${report.timeZone} · generated ${new Date(report.generatedAt).toLocaleString()}${cachedTxt}`;
 
   renderLogger(report.logger);
 
@@ -572,7 +576,7 @@ async function load(force = false) {
     const res = await fetch(`/api/report${force ? "?force=1" : ""}`);
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || res.statusText);
-    render(data.report);
+    render(data.report, data.cache);
   } catch (err) {
     document.getElementById("error").innerHTML =
       `<div class="err">Could not load report:\n${String(err.message || err)}</div>`;
@@ -586,7 +590,7 @@ async function logToday() {
     const res = await fetch("/api/log", { method: "POST" });
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || res.statusText);
-    render(data.report);
+    render(data.report, data.cache);
   } catch (err) {
     document.getElementById("error").innerHTML =
       `<div class="err">Log failed:\n${String(err.message || err)}</div>`;

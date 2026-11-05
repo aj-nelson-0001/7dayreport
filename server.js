@@ -142,7 +142,16 @@ const server = http.createServer(async (req, res) => {
       try {
         // force=1 bypasses the ~30s cache (used by the Refresh button).
         const force = url.searchParams.get("force") === "1";
-        sendJson(res, 200, { report: await buildReportFromLive({ force }) });
+        const report = await buildReportFromLive({ force });
+        sendJson(res, 200, {
+          report,
+          // Age of the served copy, so the page can say how old its numbers are
+          // (0 when the build just ran).
+          cache: {
+            builtAt: new Date(reportCache.at).toISOString(),
+            ageMs: Math.max(0, Date.now() - reportCache.at),
+          },
+        });
       } catch (err) {
         sendJson(res, 502, { error: String(err.message || err) });
       }
@@ -152,7 +161,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/log" && req.method === "POST") {
       try {
         await captureSnapshot();
-        sendJson(res, 200, { report: await buildReportFromLive({ force: true }), logged: true });
+        sendJson(res, 200, {
+          report: await buildReportFromLive({ force: true }),
+          cache: { builtAt: new Date(reportCache.at).toISOString(), ageMs: 0 },
+          logged: true,
+        });
       } catch (err) {
         sendJson(res, 502, { error: String(err.message || err), logged: false });
       }
