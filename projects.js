@@ -72,6 +72,36 @@ async function git(dir, ...args) {
   }
 }
 
+/**
+ * The origin URL straight out of `.git/config`, so a routine scan does not
+ * spend a whole git spawn on one setting. Returns undefined when the config
+ * cannot be read (then the caller falls back to git), null when it is readable
+ * but has no origin remote.
+ */
+async function readRemoteUrl(dir) {
+  try {
+    let gitDir = path.join(dir, ".git");
+    const st = await stat(gitDir).catch(() => null);
+    // Worktrees and submodules use a `.git` file pointing at the real dir.
+    if (st?.isFile()) {
+      const linker = await readFile(gitDir, "utf8");
+      const m = linker.match(/^gitdir:\s*(.+)$/m);
+      if (!m) return undefined;
+      gitDir = path.resolve(dir, m[1].trim());
+    }
+    const lines = (await readFile(path.join(gitDir, "config"), "utf8")).split("\n");
+    const start = lines.findIndex((l) => /^\s*\[remote "origin"\]\s*$/.test(l));
+    if (start === -1) return null;
+    for (let i = start + 1; i < lines.length && !/^\s*\[/.test(lines[i]); i++) {
+      const url = lines[i].match(/^\s*url\s*=\s*(.+)$/)?.[1].trim();
+      if (url) return url;
+    }
+    return null;
+  } catch {
+    return undefined;
+  }
+}
+
 /** First paragraph of a markdown file: prose only, no headings/code fences. */
 function firstParagraph(text) {
   const out = [];
@@ -233,12 +263,15 @@ async function scanProject(root, name) {
   let gitFacts = null;
   let lastCommitSubject = null;
   if (hasGit) {
-    const [logRaw, countRaw, firstRaw, remote] = await Promise.all([
+    const [logRaw, countRaw, firstRaw, configUrl] = await Promise.all([
       git(dir, "log", "-3", "--format=%ad%x09%s", "--date=short"),
       git(dir, "rev-list", "--count", "HEAD"),
       git(dir, "log", "--reverse", "--format=%ad", "--date=short", "--max-count=1"),
-      git(dir, "config", "--get", "remote.origin.url"),
+      readRemoteUrl(dir),
     ]);
+    const remote = configUrl === undefined
+      ? await git(dir, "config", "--get", "remote.origin.url")
+      : configUrl;
 
     const statusLines = statusRaw.split("\n").filter(Boolean);
     const headLine = statusLines.find((l) => l.startsWith("# branch.head "));
