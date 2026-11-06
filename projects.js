@@ -39,6 +39,10 @@ const MAX_HEADINGS_PER_DOC = 8;
 const MAX_ITEMS_PER_HEADING = 4;
 const DESC_CAP = 220;
 
+// A repo with at most this many commits answers count / newest / first from a
+// single git log walk (~50 bytes a commit); longer histories get exact queries.
+const HISTORY_CAP = 5000;
+
 const SKIP_DIRS = new Set([
   ".git", "node_modules", "target", "dist", "build", "__pycache__",
   ".venv", "venv", ".cache", ".next", ".turbo", ".output",
@@ -73,22 +77,30 @@ async function git(dir, ...args) {
 }
 
 /**
+ * The directory holding a project's own repo, or null when it has none.
+ * A `.git` directory means a normal repo; a `.git` file means a worktree or
+ * submodule and points at the real dir. This is deliberately stricter than
+ * "git works in here": directories inside a parent repo answer git commands
+ * with the *parent's* branch, commits and remote.
+ */
+async function findGitDir(dir) {
+  const gitPath = path.join(dir, ".git");
+  const st = await stat(gitPath).catch(() => null);
+  if (!st) return null;
+  if (st.isDirectory()) return gitPath;
+  const linker = await readFile(gitPath, "utf8").catch(() => "");
+  const m = linker.match(/^gitdir:\s*(.+)$/m);
+  return m ? path.resolve(dir, m[1].trim()) : null;
+}
+
+/**
  * The origin URL straight out of `.git/config`, so a routine scan does not
  * spend a whole git spawn on one setting. Returns undefined when the config
  * cannot be read (then the caller falls back to git), null when it is readable
  * but has no origin remote.
  */
-async function readRemoteUrl(dir) {
+async function readRemoteUrl(gitDir) {
   try {
-    let gitDir = path.join(dir, ".git");
-    const st = await stat(gitDir).catch(() => null);
-    // Worktrees and submodules use a `.git` file pointing at the real dir.
-    if (st?.isFile()) {
-      const linker = await readFile(gitDir, "utf8");
-      const m = linker.match(/^gitdir:\s*(.+)$/m);
-      if (!m) return undefined;
-      gitDir = path.resolve(dir, m[1].trim());
-    }
     const lines = (await readFile(path.join(gitDir, "config"), "utf8")).split("\n");
     const start = lines.findIndex((l) => /^\s*\[remote "origin"\]\s*$/.test(l));
     if (start === -1) return null;
@@ -254,20 +266,25 @@ async function scanDocs(dir) {
 /** Scan one project directory into its facts + doc summaries. */
 async function scanProject(root, name) {
   const dir = path.join(root, name);
+  // Only a `.git` of its own makes this a repo — see findGitDir(). Porcelain v2
+  // then gives branch, ahead/behind and changes in a single spawn.
   // One status call is also the repo test: porcelain v2 reports the branch and
   // ahead/behind as header lines, so `rev-parse`, `branch --show-current` and
   // `status --porcelain` collapse into a single spawn.
+  const gitDir = await findGitDir(dir);
   const statusRaw = await git(dir, "status", "--porcelain=v2", "--branch");
   const hasGit = statusRaw !== null;
 
   let gitFacts = null;
   let lastCommitSubject = null;
   if (hasGit) {
-    const [logRaw, countRaw, firstRaw, configUrl] = await Promise.all([
-      git(dir, "log", "-3", "--format=%ad%x09%s", "--date=short"),
-      git(dir, "rev-list", "--count", "HEAD"),
-      git(dir, "log", "--reverse", "--format=%ad", "--date=short", "--max-count=1"),
-      readRemoteUrl(dir),
+    // One bounded walk feeds the count, the newest three and the first date.
+    // `--max-count` applies before `--reverse` (so `--reverse --max-count=1`
+    // returns the *newest* commit), hence taking the last line here; a history
+    // longer than the cap falls back to exact walks below.
+    const [logRaw, configUrl] = await Promise.all([
+      git(dir, "log", `--max-count=${HISTORY_CAP + 1}`, "--format=%ad%x09%s", "--date=short"),
+      readRemoteUrl(gitDir),
     ]);
     const remote = configUrl === undefined
       ? await git(dir, "config", "--get", "remote.origin.url")
@@ -284,13 +301,25 @@ async function scanProject(root, name) {
     const [lastDate, ...lastRest] = (logLines[0] || "").split("\t");
     lastCommitSubject = lastRest.join("\t") || null;
 
+    let commits = logRaw === null ? null : logLines.length;
+    let firstCommitDate = logLines.length ? logLines[logLines.length - 1].split("\t")[0] : null;
+    if (logLines.length > HISTORY_CAP) {
+      // Too long for the capped walk to prove both values, so ask git directly.
+      const [countRaw, firstRaw] = await Promise.all([
+        git(dir, "rev-list", "--count", "HEAD"),
+        git(dir, "log", "--max-parents=0", "-1", "--format=%ad", "--date=short"),
+      ]);
+      commits = countRaw ? Number(countRaw) : null;
+      firstCommitDate = (firstRaw || "").split("\n")[0] || null;
+    }
+
     gitFacts = {
       branch,
       lastCommitDate: lastDate || null,
       lastCommitSubject,
       dirty,
-      commits: countRaw ? Number(countRaw) : null,
-      firstCommitDate: firstRaw || null,
+      commits,
+      firstCommitDate,
       remote: remote ? remote.replace(/^git@([^:]+):/, "github.com/").replace(/^https?:\/\//, "").replace(/\.git$/, "") : null,
       recentCommits: logLines.slice(0, 3).map((line) => {
         const [date, ...s] = line.split("\t");
