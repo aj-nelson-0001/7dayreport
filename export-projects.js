@@ -17,7 +17,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { exportHostFor, getProjects, markProjectsExport } from "./projects.js";
+import { exportDiff, exportHostFor, getProjects, markProjectsExport } from "./projects.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -35,6 +35,27 @@ const esc = (s) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
+const stamp = (iso) => String(iso).slice(0, 16).replace("T", " ");
+
+/**
+ * One line saying what moved since the previous export, so a printed copy of
+ * the page carries its own baseline. Empty when no previous export exists.
+ */
+function sinceNote(since) {
+  if (!since?.exportedAt) return "";
+  const at = esc(stamp(since.exportedAt));
+  const moved = [
+    ...since.changed.map((c) => `${c.name} (${c.fields.join(", ")})`),
+    ...since.added.map((n) => `${n} new`),
+  ];
+  const gone = since.removed.length;
+  if (!moved.length && !gone) return `<div class="since">SINCE THE ${at} EXPORT: NOTHING MOVED</div>`;
+  const shown = moved.slice(0, 5).join(" · ");
+  const more = moved.length > 5 ? ` +${moved.length - 5} more` : "";
+  const goneNote = gone ? ` · ${gone} gone` : "";
+  return `<div class="since">SINCE THE ${at} EXPORT: ${esc(shown)}${esc(more)}${esc(goneNote)}</div>`;
+}
+
 const GROUPS = [
   ["active", "Active", "activity within 3 days", "st-active"],
   ["recent", "Recent", "activity within 14 days", "st-recent"],
@@ -46,7 +67,8 @@ const GROUPS = [
  * Render the standalone projects page for one scan. Pure: no I/O, so the
  * server can write the same page the CLI writes (POST /api/projects/export).
  */
-export function renderProjectsPage(data) {
+export function renderProjectsPage(data, since = null) {
+  const sinceLine = sinceNote(since);
   const groups = GROUPS.map(([key, label, note, cls]) => ({
     key,
     label,
@@ -142,6 +164,8 @@ export function renderProjectsPage(data) {
   .updated { font-size: 12px; color: var(--muted); text-align: right; }
   .updated strong { color: var(--yellow); font-weight: 650; }
   .summary { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 26px; }
+  .since { font-size: 12px; letter-spacing: .06em; color: var(--muted);
+           margin: -14px 0 26px; }
   .tag { display: inline-flex; align-items: center; gap: 7px; padding: 7px 10px;
          border: 1px solid #56421d; border-radius: 100px; background: #211b0d;
          color: var(--yellow); font-size: 11px; font-weight: 750;
@@ -208,9 +232,11 @@ export function renderProjectsPage(data) {
       <span class="tag">${c.git} GIT REPOS</span>
       <span class="tag">${c.archived} ARCHIVED</span>
     </div>
+  ${sinceLine}
   ${rows}
     <footer class="footer">
       <span>Black / amber edition · matches AI_Dashboard palette</span>
+      <span>One HTML file, no external assets — opens straight from disk</span>
       <span>Regenerate with <code>node export-projects.js</code></span>
     </footer>
   </div>
@@ -221,11 +247,14 @@ export function renderProjectsPage(data) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const data = await getProjects({ force: true });
-  const html = renderProjectsPage(data);
+  // What the page should say about the export before this one.
+  const previous = await exportDiff(data.projects);
+  const html = renderProjectsPage(data, previous);
   await writeFile(PAGE_PATH, html, "utf8");
   console.log(`wrote ${PAGE_PATH} (${Buffer.byteLength(html, "utf8")} bytes, ${data.projects.length} projects)`);
 
   // Remember what this page captured, so the dashboard can list what moved since.
   const marker = await markProjectsExport(data.projects, undefined, PAGE_HOST);
-  console.log(`marked export at ${marker.exportedAt} (data/projects-export.json, ${PAGE_HOST} skipped)`);
+  const where = process.env.PROJECTS_EXPORT_MARKER || "data/projects-export.json";
+  console.log(`marked export at ${marker.exportedAt} (${where}${PAGE_HOST ? `, ${PAGE_HOST} skipped` : ""})`);
 }

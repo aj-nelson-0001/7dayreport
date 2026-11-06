@@ -30,7 +30,7 @@ import {
   captureSnapshot,
   buildReport,
 } from "./freebuff.js";
-import { getProjects, loadProjectsHistory, markProjectsExport, invalidateProjects } from "./projects.js";
+import { exportDiff, getProjects, loadProjectsHistory, markProjectsExport, invalidateProjects } from "./projects.js";
 import { renderProjectsPage, PAGE_PATH, PAGE_HOST } from "./export-projects.js";
 
 const PORT = Number(process.env.PORT || 4177);
@@ -196,7 +196,9 @@ const server = http.createServer(async (req, res) => {
         // Same page the CLI writes, from the same scanner: a fresh scan goes
         // into both the file and the marker, so "since export" starts clean.
         const data = await getProjects({ force: true });
-        const html = renderProjectsPage(data);
+        // Same baseline line the CLI bakes in, taken before the marker moves.
+        const previous = await exportDiff(data.projects);
+        const html = renderProjectsPage(data, previous);
         await writeFile(PAGE_PATH, html, "utf8");
         // Writing the page moves the counts of the project it lives in, so the
         // marker names that project and diffExport leaves it out: the export

@@ -114,6 +114,41 @@ test("the exported page names nested repos", async () => {
   assert.match(page, /nested repos a, b \+1/);
 });
 
+test("the exported page records what moved since the previous export", async () => {
+  const { renderProjectsPage } = await import("../export-projects.js");
+  const data = {
+    counts: { total: 1, active7d: 1, withDocs: 1, git: 1, archived: 0 },
+    projects: [
+      {
+        name: "outer",
+        description: "wrapper",
+        status: "active",
+        kind: "git",
+        activityDate: "2026-11-01",
+        docs: [],
+        git: { branch: "main", commits: 2, dirty: 0 },
+        nestedRepos: [],
+      },
+    ],
+  };
+  const since = {
+    exportedAt: "2026-11-06T00:54:00.000Z",
+    host: "outer",
+    added: ["fresh"],
+    removed: ["gone"],
+    changed: [{ name: "other", fields: ["commits 1→2", "uncommitted 0→1"] }],
+  };
+
+  const page = renderProjectsPage(data, since);
+  assert.match(page, /SINCE THE 2026-11-06 00:54 EXPORT: other \(commits 1→2, uncommitted 0→1\) · fresh new · 1 gone/);
+
+  const clean = renderProjectsPage(data, { ...since, added: [], removed: [], changed: [] });
+  assert.match(clean, /SINCE THE 2026-11-06 00:54 EXPORT: NOTHING MOVED/);
+
+  // The first export has no baseline to report, so it says nothing at all.
+  assert.ok(!renderProjectsPage(data, null).includes("SINCE THE"));
+});
+
 test("diffExport treats a missing or malformed marker as unknown, not unchanged", () => {
   assert.equal(diffExport([row("alpha")], null), null);
   assert.equal(diffExport([row("alpha")], {}), null);

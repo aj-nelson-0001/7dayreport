@@ -37,6 +37,8 @@
   .updated { font-size: 12px; color: var(--muted); text-align: right; }
   .updated strong { color: var(--yellow); font-weight: 650; }
   .summary { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 26px; }
+  .since { font-size: 12px; letter-spacing: .06em; color: var(--muted);
+           margin: -14px 0 26px; }
   .tag { display: inline-flex; align-items: center; gap: 7px; padding: 7px 10px;
          border: 1px solid #56421d; border-radius: 100px; background: #211b0d;
          color: var(--yellow); font-size: 11px; font-weight: 750;
@@ -93,7 +95,7 @@
           <p>7dayreport export · same scanner as the dashboard's projects panel</p>
         </div>
       </div>
-      <div class="updated">GENERATED<br><strong>2026-11-06 01:01</strong></div>
+      <div class="updated">GENERATED<br><strong>2026-11-06 01:07</strong></div>
     </header>
 
     <div class="summary">
@@ -103,6 +105,7 @@
       <span class="tag">15 GIT REPOS</span>
       <span class="tag">7 ARCHIVED</span>
     </div>
+  <div class="since">SINCE THE 2026-11-06 01:01 EXPORT: NOTHING MOVED</div>
   
     <section class="section">
       <div class="section-head">
@@ -119,7 +122,7 @@
             <tr>
               <td><span class="st st-active">7dayreport</span></td>
               <td>A dashboard that summarises Freebuff activity over the past 7 days. Zero npm dependencies — Node's built-in `http` + `fetch` (Node ≥ 18).</td>
-              <td class="facts">git · main · last activity 2026-11-06 · 14 commits · 1 progress doc</td>
+              <td class="facts">git · main · last activity 2026-11-06 · 15 commits · 1 progress doc</td>
             </tr>
           </tbody>
         </table>
@@ -318,6 +321,7 @@
     </section>
     <footer class="footer">
       <span>Black / amber edition · matches AI_Dashboard palette</span>
+      <span>One HTML file, no external assets — opens straight from disk</span>
       <span>Regenerate with <code>node export-projects.js</code></span>
     </footer>
   </div>

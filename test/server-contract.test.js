@@ -143,6 +143,81 @@ test("server report + projects contract", async (t) => {
   }
 });
 
+test("the CLI and the export route emit the same page", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "seven-day-parity-"));
+  const state = await mkdtemp(path.join(tmpdir(), "seven-day-parity-state-"));
+  const port = await freePort();
+  let child;
+
+  try {
+    // One repo with one commit, plus a repo nested inside it, so the rows,
+    // the ordering and the nested label are all compared.
+    const alpha = path.join(root, "alpha");
+    await mkdir(path.join(alpha, "inner"), { recursive: true });
+    await writeFile(path.join(alpha, "README.md"), "# alpha\n\nFixture repo.\n");
+    execFileSync("git", ["init", "-q"], { cwd: alpha });
+    execFileSync("git", ["add", "README.md"], { cwd: alpha });
+    execFileSync(
+      "git",
+      ["-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "first"],
+      { cwd: alpha },
+    );
+    await writeFile(path.join(alpha, "inner", "README.md"), "# inner\n");
+    execFileSync("git", ["init", "-q"], { cwd: path.join(alpha, "inner") });
+
+    const cliPage = path.join(state, "cli.html");
+    execFileSync(process.execPath, ["export-projects.js"], {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        PROJECTS_ROOT: root,
+        PROJECTS_EXPORT_PAGE: cliPage,
+        PROJECTS_EXPORT_MARKER: path.join(state, "cli-marker.json"),
+      },
+      stdio: "pipe",
+    });
+    const fromCli = await readFile(cliPage, "utf8");
+    assert.match(fromCli, /nested repo inner/);
+
+    const routePage = path.join(state, "route.html");
+    const routeMarker = path.join(state, "route-marker.json");
+    child = spawn(process.execPath, ["server.js"], {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        HOST: "127.0.0.1",
+        PROJECTS_ROOT: root,
+        PROJECTS_EXPORT_PAGE: routePage,
+        PROJECTS_EXPORT_MARKER: routeMarker,
+        REPORT_CACHE_MS: "30000",
+      },
+      stdio: "ignore",
+    });
+    await waitForServer(port, child);
+    const res = await fetch(`http://127.0.0.1:${port}/api/projects/export`, { method: "POST" });
+    assert.equal(res.status, 200);
+
+    // The two clocks and the "since" line (the route has a baseline, the CLI
+    // did not) differ by design; everything else must be byte-identical, or
+    // the route has drifted from the page the CLI writes.
+    const normalize = (html) =>
+      html
+        .replace(/GENERATED<br><strong>[^<]+<\/strong>/, "GENERATED<br><strong>T</strong>")
+        .replace(/<div class="since">[\s\S]*?<\/div>\n?/, "");
+    assert.equal(normalize(await readFile(routePage, "utf8")), normalize(fromCli));
+
+    const cliMarker = JSON.parse(await readFile(path.join(state, "cli-marker.json"), "utf8"));
+    const route = JSON.parse(await readFile(routeMarker, "utf8"));
+    assert.deepEqual(route.projects, cliMarker.projects);
+    assert.equal(route.host, cliMarker.host);
+  } finally {
+    child?.kill();
+    await rm(root, { recursive: true, force: true });
+    await rm(state, { recursive: true, force: true });
+  }
+});
+
 test("export route writes the page and leaves the diff empty", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "seven-day-export-"));
   const state = await mkdtemp(path.join(tmpdir(), "seven-day-export-state-"));
