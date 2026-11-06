@@ -199,13 +199,17 @@ const server = http.createServer(async (req, res) => {
         const html = renderProjectsPage(data);
         const out = path.join(__dirname, "public", "projects.html");
         await writeFile(out, html, "utf8");
-        const marker = await markProjectsExport(data.projects);
+        // That page is tracked, so writing it dirties this repo: the marker is
+        // taken from a scan *after* the write, or the next load blames the
+        // export itself for an uncommitted change.
+        const after = await getProjects({ force: true });
+        const marker = await markProjectsExport(after.projects);
         // The served payload carries the diff, which this export just emptied.
         invalidateProjects();
         sendJson(res, 200, {
           wrote: "public/projects.html",
           bytes: Buffer.byteLength(html, "utf8"),
-          projects: data.projects.length,
+          projects: after.projects.length,
           exportedAt: marker.exportedAt,
         });
       } catch (err) {
