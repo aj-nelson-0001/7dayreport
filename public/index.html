@@ -351,6 +351,28 @@ const STATUS_ORDER = ["active", "recent", "dormant", "archived"];
 
 const signed = (n) => (n > 0 ? `+${n}` : `${n}`);
 
+/** "N changed since export HH:MM" for the panel header, or "" without a marker. */
+function projExportSummary() {
+  const e = PROJ.export;
+  if (!e) return " · no projects.html export yet (node export-projects.js)";
+  const at = new Date(e.exportedAt).toLocaleString();
+  const n = e.changed.length + e.added.length;
+  const extra = e.removed.length ? `, ${e.removed.length} gone` : "";
+  return n || e.removed.length
+    ? ` · ${n} changed since export ${at}${extra}`
+    : ` · nothing changed since export ${at}`;
+}
+
+/** Per-card marker for projects that moved since the last projects.html export. */
+function projExportNote(p) {
+  const e = PROJ.export;
+  if (!e) return "";
+  if (e.added.includes(p.name)) return `<div class="projDelta">new since export <b>${new Date(e.exportedAt).toLocaleString()}</b></div>`;
+  const c = e.changed.find((x) => x.name === p.name);
+  if (!c) return "";
+  return `<div class="projDelta">changed since export: <b>${esc(c.fields.join(" · "))}</b></div>`;
+}
+
 /** "since snapshot <day>" deltas for one project, or "" when nothing moved. */
 function projDelta(p) {
   if (!PROJ_SNAP) return "";
@@ -414,6 +436,7 @@ function projCard(p) {
     ${p.description ? `<div class="projDesc">${esc(p.description)}</div>` : ""}
     ${docs}
     ${commits}
+    ${projExportNote(p)}
     ${projDelta(p)}
   </div>`;
 }
@@ -424,7 +447,8 @@ function renderProjects() {
   document.getElementById("projectsPanel").style.display = "";
   document.getElementById("projCounts").textContent =
     `· ${counts.total} total · ${counts.active7d} active this week · ${counts.git} git · ${counts.archived} archived · scanned ${new Date(generatedAt).toLocaleTimeString()}` +
-    (PROJ_SNAP ? ` · vs snapshot ${PROJ_SNAP.day}` : " · no snapshot yet (run node snapshot.js)");
+    (PROJ_SNAP ? ` · vs snapshot ${PROJ_SNAP.day}` : " · no snapshot yet (run node snapshot.js)") +
+    projExportSummary();
 
   // Filter chips: all / git / dirs / each status present.
   const statuses = STATUS_ORDER.filter((s) => projects.some((p) => p.status === s));

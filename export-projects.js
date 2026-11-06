@@ -16,7 +16,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { getProjects } from "./projects.js";
+import { getProjects, markProjectsExport } from "./projects.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const OUT = process.env.OUT || path.join(__dirname, "public", "projects.html");
@@ -204,3 +204,7 @@ ${rows}
 
 await writeFile(OUT, html, "utf8");
 console.log(`wrote ${OUT} (${Buffer.byteLength(html, "utf8")} bytes, ${data.projects.length} projects)`);
+
+// Remember what this page captured, so the dashboard can list what moved since.
+const marker = await markProjectsExport(data.projects);
+console.log(`marked export at ${marker.exportedAt} (data/projects-export.json)`);

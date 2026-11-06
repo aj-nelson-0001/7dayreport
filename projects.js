@@ -419,6 +419,7 @@ async function build() {
   return {
     generatedAt: new Date().toISOString(),
     root: ROOT,
+    export: await exportDiff(projects),
     counts: {
       total: projects.length,
       git: projects.filter((p) => p.kind === "git").length,
@@ -450,6 +451,75 @@ export async function getProjects({ force = false } = {}) {
       });
   }
   return cache.pending;
+}
+
+// ---------- export marker (what projects.html last captured) ----------
+
+const EXPORT_MARKER = path.join(
+  path.dirname(new URL(import.meta.url).pathname),
+  "data",
+  "projects-export.json",
+);
+
+/** The few fields worth comparing a later scan against. */
+function exportRow(p) {
+  return {
+    name: p.name,
+    files: p.files,
+    activityDate: p.activityDate,
+    commits: p.kind === "git" ? p.git.commits : null,
+    branch: p.kind === "git" ? p.git.branch : null,
+    dirty: p.kind === "git" ? p.git.dirty : null,
+  };
+}
+
+/**
+ * Record what a projects.html export contained, so the dashboard can say what
+ * has moved since. Written by export-projects.js after the page is written.
+ */
+export async function markProjectsExport(projects) {
+  const marker = {
+    exportedAt: new Date().toISOString(),
+    projects: projects.map(exportRow),
+  };
+  await mkdir(path.dirname(EXPORT_MARKER), { recursive: true });
+  await writeFile(EXPORT_MARKER, JSON.stringify(marker, null, 1));
+  return marker;
+}
+
+/**
+ * Compare the current scan with the last export marker.
+ * Returns null when no export has run yet — absence is not "nothing changed".
+ */
+async function exportDiff(projects) {
+  let marker;
+  try {
+    marker = JSON.parse(await readFile(EXPORT_MARKER, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!marker?.exportedAt || !Array.isArray(marker.projects)) return null;
+
+  const before = new Map(marker.projects.map((r) => [r.name, r]));
+  const added = [];
+  const changed = [];
+  for (const p of projects) {
+    const prev = before.get(p.name);
+    if (!prev) {
+      added.push(p.name);
+      continue;
+    }
+    const now = exportRow(p);
+    const fields = [];
+    if (now.files !== prev.files) fields.push(`files ${prev.files}→${now.files}`);
+    if (now.activityDate !== prev.activityDate) fields.push(`activity ${prev.activityDate ?? "—"}→${now.activityDate ?? "—"}`);
+    if (now.commits !== prev.commits) fields.push(`commits ${prev.commits}→${now.commits}`);
+    if (now.branch !== prev.branch) fields.push(`branch ${prev.branch ?? "—"}→${now.branch ?? "—"}`);
+    if (now.dirty !== prev.dirty) fields.push(`uncommitted ${prev.dirty ?? 0}→${now.dirty ?? 0}`);
+    if (fields.length) changed.push({ name: p.name, fields });
+  }
+  const removed = marker.projects.map((r) => r.name).filter((n) => !projects.some((p) => p.name === n));
+  return { exportedAt: marker.exportedAt, added, removed, changed };
 }
 
 // ---------- daily snapshot (progress over time) ----------

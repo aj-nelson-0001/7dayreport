@@ -2,3 +2,4 @@ node_modules/
 data/history.jsonl
 data/projects-history.jsonl
 *.log
+data/projects-export.json
