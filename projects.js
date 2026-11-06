@@ -450,6 +450,15 @@ async function build() {
  * Scan all projects (cached for CACHE_MS; concurrent callers share one scan).
  * `force: true` bypasses the cache.
  */
+/**
+ * Drop the cached scan, so the next getProjects() rebuilds it. Needed after
+ * an export: the payload embeds the export diff, which just became empty.
+ */
+export function invalidateProjects() {
+  cache.data = null;
+  cache.at = 0;
+}
+
 export async function getProjects({ force = false } = {}) {
   const now = Date.now();
   if (!force && cache.data && now - cache.at < CACHE_MS) return cache.data;
@@ -491,27 +500,22 @@ function exportRow(p) {
  * Record what a projects.html export contained, so the dashboard can say what
  * has moved since. Written by export-projects.js after the page is written.
  */
-export async function markProjectsExport(projects) {
+export async function markProjectsExport(projects, file = EXPORT_MARKER) {
   const marker = {
     exportedAt: new Date().toISOString(),
     projects: projects.map(exportRow),
   };
-  await mkdir(path.dirname(EXPORT_MARKER), { recursive: true });
-  await writeFile(EXPORT_MARKER, JSON.stringify(marker, null, 1));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify(marker, null, 1));
   return marker;
 }
 
 /**
- * Compare the current scan with the last export marker.
- * Returns null when no export has run yet — absence is not "nothing changed".
+ * What moved since `marker` was taken. Pure, so the classification can be
+ * tested without a scan; null when the marker is absent — absence is not
+ * "nothing changed".
  */
-async function exportDiff(projects) {
-  let marker;
-  try {
-    marker = JSON.parse(await readFile(EXPORT_MARKER, "utf8"));
-  } catch {
-    return null;
-  }
+export function diffExport(projects, marker) {
   if (!marker?.exportedAt || !Array.isArray(marker.projects)) return null;
 
   const before = new Map(marker.projects.map((r) => [r.name, r]));
@@ -534,6 +538,17 @@ async function exportDiff(projects) {
   }
   const removed = marker.projects.map((r) => r.name).filter((n) => !projects.some((p) => p.name === n));
   return { exportedAt: marker.exportedAt, added, removed, changed };
+}
+
+/** Read the marker and compare — null when no export has run yet. */
+export async function exportDiff(projects, file = EXPORT_MARKER) {
+  let marker;
+  try {
+    marker = JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    return null;
+  }
+  return diffExport(projects, marker);
 }
 
 // ---------- daily snapshot (progress over time) ----------

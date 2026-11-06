@@ -12,13 +12,15 @@
  *   POST /api/log        → capture a snapshot now (upsert today), returns report
  *   GET  /api/history    → raw history rows (debug/inspection)
  *   GET  /api/projects   → { projects } — progress across ~/Projects (cached ~60s)
+ *   POST /api/projects/export  → writes public/projects.html and marks it, so the
+ *                        dashboard can say what moved since you last looked
  *   GET  /api/projects/history → { rows } — daily projects snapshots (progress over time)
  *
  * Zero npm dependencies: Node's built-in http + fetch.
  */
 
 import http from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -28,7 +30,8 @@ import {
   captureSnapshot,
   buildReport,
 } from "./freebuff.js";
-import { getProjects, loadProjectsHistory } from "./projects.js";
+import { getProjects, loadProjectsHistory, markProjectsExport, invalidateProjects } from "./projects.js";
+import { renderProjectsPage } from "./export-projects.js";
 
 const PORT = Number(process.env.PORT || 4177);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -182,6 +185,29 @@ const server = http.createServer(async (req, res) => {
       try {
         const history = await loadProjectsHistory();
         sendJson(res, 200, { rows: [...history.values()] });
+      } catch (err) {
+        sendJson(res, 502, { error: String(err.message || err) });
+      }
+      return;
+    }
+
+    if (url.pathname === "/api/projects/export" && req.method === "POST") {
+      try {
+        // Same page the CLI writes, from the same scanner: a fresh scan goes
+        // into both the file and the marker, so "since export" starts clean.
+        const data = await getProjects({ force: true });
+        const html = renderProjectsPage(data);
+        const out = path.join(__dirname, "public", "projects.html");
+        await writeFile(out, html, "utf8");
+        const marker = await markProjectsExport(data.projects);
+        // The served payload carries the diff, which this export just emptied.
+        invalidateProjects();
+        sendJson(res, 200, {
+          wrote: "public/projects.html",
+          bytes: Buffer.byteLength(html, "utf8"),
+          projects: data.projects.length,
+          exportedAt: marker.exportedAt,
+        });
       } catch (err) {
         sendJson(res, 502, { error: String(err.message || err) });
       }

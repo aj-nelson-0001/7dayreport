@@ -120,6 +120,8 @@
   .projSearch { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
                 padding: 5px 9px; font-size: 12.5px; width: 210px; }
   .projSearch:focus { outline: none; border-color: var(--accent); }
+  .projExportBtn { margin-left: auto; padding: 5px 11px; font-size: 12px; }
+  .projExportBtn:disabled { opacity: .55; cursor: default; }
   .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
   .chip { font-size: 11.5px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--line);
           background: var(--panel-2); color: var(--muted); cursor: pointer; }
@@ -188,6 +190,7 @@
       </select>
       <input id="projSearch" class="projSearch" type="search" placeholder="Search projects & docs…" aria-label="Search projects and docs">
       <span id="projShown"></span>
+      <button id="projExportBtn" class="projExportBtn" title="Write public/projects.html from a fresh scan and mark it as the baseline">Export page</button>
     </div>
     <div class="projGrid" id="projGrid"></div>
     <div class="note" id="projNote" style="display:none"></div>
@@ -536,6 +539,28 @@ async function loadProjects(force = false) {
 }
 
 document.getElementById("projSort").addEventListener("change", drawProjGrid);
+
+// Write public/projects.html from a fresh scan and reset the baseline marker.
+document.getElementById("projExportBtn").addEventListener("click", async () => {
+  const btn = document.getElementById("projExportBtn");
+  const note = document.getElementById("projNote");
+  btn.disabled = true;
+  btn.textContent = "Exporting…";
+  try {
+    const res = await fetch("/api/projects/export", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+    await loadProjects();
+    note.style.display = "";
+    note.textContent = `Wrote ${data.wrote} — ${data.projects} projects, ${fmt(data.bytes)} bytes. "Changed since export" now counts from ${new Date(data.exportedAt).toLocaleTimeString()}.`;
+  } catch (err) {
+    note.style.display = "";
+    note.textContent = `Export failed: ${String(err.message || err)}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Export page";
+  }
+});
 
 // Debounced free-text search — matches names, descriptions, commit subjects,
 // doc files/headings/items.
