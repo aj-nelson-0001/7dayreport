@@ -15,7 +15,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -140,5 +140,68 @@ test("server report + projects contract", async (t) => {
   } finally {
     child?.kill();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("export route writes the page and leaves the diff empty", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "seven-day-export-"));
+  const state = await mkdtemp(path.join(tmpdir(), "seven-day-export-state-"));
+  const port = await freePort();
+  let child;
+
+  try {
+    // alpha is a repo, and the page is written inside it: the export dirties
+    // alpha's own counts, which is exactly the churn the diff must not report.
+    const alpha = path.join(root, "alpha");
+    await mkdir(alpha);
+    await writeFile(path.join(alpha, "README.md"), "# alpha\n\nFixture repo.\n");
+    execFileSync("git", ["init", "-q"], { cwd: alpha });
+    execFileSync("git", ["add", "README.md"], { cwd: alpha });
+    execFileSync(
+      "git",
+      ["-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "first"],
+      { cwd: alpha },
+    );
+
+    const page = path.join(alpha, "projects.html");
+    const marker = path.join(state, "projects-export.json");
+    child = spawn(process.execPath, ["server.js"], {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        HOST: "127.0.0.1",
+        PROJECTS_ROOT: root,
+        PROJECTS_EXPORT_PAGE: page,
+        PROJECTS_EXPORT_MARKER: marker,
+        REPORT_CACHE_MS: "30000",
+      },
+      stdio: "ignore",
+    });
+    await waitForServer(port, child);
+
+    const res = await fetch(`http://127.0.0.1:${port}/api/projects/export`, { method: "POST" });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.host, "alpha");
+    assert.equal(body.projects, 1);
+
+    const html = await readFile(page, "utf8");
+    assert.equal(body.bytes, Buffer.byteLength(html), "reported size is the file on disk");
+    assert.match(html, /alpha/);
+    assert.equal(JSON.parse(await readFile(marker, "utf8")).host, "alpha");
+
+    // The page is now untracked inside alpha, and alpha is the page's host:
+    // the very next load must still say nothing moved.
+    const after = await get(port, "/api/projects?force=1");
+    assert.equal(after.json.export.host, "alpha");
+    assert.deepEqual(after.json.export.added, []);
+    assert.deepEqual(after.json.export.changed, []);
+    assert.deepEqual(after.json.export.removed, []);
+    assert.equal(after.json.projects.find((p) => p.name === "alpha").git.dirty, 1, "the write really dirtied alpha");
+  } finally {
+    child?.kill();
+    await rm(root, { recursive: true, force: true });
+    await rm(state, { recursive: true, force: true });
   }
 });

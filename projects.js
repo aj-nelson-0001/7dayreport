@@ -478,11 +478,9 @@ export async function getProjects({ force = false } = {}) {
 
 // ---------- export marker (what projects.html last captured) ----------
 
-const EXPORT_MARKER = path.join(
-  path.dirname(new URL(import.meta.url).pathname),
-  "data",
-  "projects-export.json",
-);
+const EXPORT_MARKER =
+  process.env.PROJECTS_EXPORT_MARKER ||
+  path.join(path.dirname(new URL(import.meta.url).pathname), "data", "projects-export.json");
 
 /** The few fields worth comparing a later scan against. */
 function exportRow(p) {
@@ -497,12 +495,27 @@ function exportRow(p) {
 }
 
 /**
+ * Which scanned project a file belongs to: the top-level directory under ROOT
+ * that holds it. Null when the file is outside ROOT (nothing to skip).
+ */
+export function exportHostFor(file) {
+  const rel = path.relative(ROOT, file);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || !rel.includes(path.sep)) return null;
+  return rel.split(path.sep)[0];
+}
+
+/**
  * Record what a projects.html export contained, so the dashboard can say what
  * has moved since. Written by export-projects.js after the page is written.
+ *
+ * `host` is the project that owns the page file. Writing and committing it
+ * moves that project's own files/dirty/commit counts, which is the export
+ * happening, not progress — so diffExport leaves it out.
  */
-export async function markProjectsExport(projects, file = EXPORT_MARKER) {
+export async function markProjectsExport(projects, file = EXPORT_MARKER, host = null) {
   const marker = {
     exportedAt: new Date().toISOString(),
+    host,
     projects: projects.map(exportRow),
   };
   await mkdir(path.dirname(file), { recursive: true });
@@ -518,10 +531,12 @@ export async function markProjectsExport(projects, file = EXPORT_MARKER) {
 export function diffExport(projects, marker) {
   if (!marker?.exportedAt || !Array.isArray(marker.projects)) return null;
 
+  const host = marker.host ?? null;
   const before = new Map(marker.projects.map((r) => [r.name, r]));
   const added = [];
   const changed = [];
   for (const p of projects) {
+    if (p.name === host) continue;
     const prev = before.get(p.name);
     if (!prev) {
       added.push(p.name);
@@ -536,8 +551,8 @@ export function diffExport(projects, marker) {
     if (now.dirty !== prev.dirty) fields.push(`uncommitted ${prev.dirty ?? 0}→${now.dirty ?? 0}`);
     if (fields.length) changed.push({ name: p.name, fields });
   }
-  const removed = marker.projects.map((r) => r.name).filter((n) => !projects.some((p) => p.name === n));
-  return { exportedAt: marker.exportedAt, added, removed, changed };
+  const removed = marker.projects.map((r) => r.name).filter((n) => n !== host && !projects.some((p) => p.name === n));
+  return { exportedAt: marker.exportedAt, host, added, removed, changed };
 }
 
 /** Read the marker and compare — null when no export has run yet. */

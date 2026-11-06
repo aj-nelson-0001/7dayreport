@@ -58,6 +58,62 @@ test("diffExport classifies added, changed and removed projects", () => {
   assert.deepEqual(diff.changed.find((c) => c.name === "beta").fields, ["activity —→2026-11-06"]);
 });
 
+test("diffExport leaves out the project the page lives in", () => {
+  const marker = {
+    exportedAt: "2026-11-06T00:00:00.000Z",
+    host: "dashboard",
+    projects: [
+      { name: "dashboard", files: 4, activityDate: "2026-11-05", commits: 13, branch: "main", dirty: 0 },
+      { name: "alpha", files: 3, activityDate: "2026-11-01", commits: 1, branch: "main", dirty: 0 },
+    ],
+  };
+
+  // Writing the page bumps the host's own files/commits/dirty: not progress.
+  const diff = diffExport(
+    [row("dashboard", { files: 5, commits: 14, dirty: 1 }), row("alpha", { files: 3, commits: 2 })],
+    marker,
+  );
+  assert.equal(diff.host, "dashboard");
+  assert.deepEqual(diff.changed.map((c) => c.name), ["alpha"]);
+  assert.deepEqual(diff.changed[0].fields, ["commits 1→2"]);
+
+  // The host vanishing is not a removal either — it is still the same page.
+  const withoutHost = diffExport([row("alpha", { files: 3 })], marker);
+  assert.deepEqual(withoutHost.removed, []);
+  assert.deepEqual(withoutHost.changed, []);
+});
+
+test("the exported page names nested repos", async () => {
+  const { renderProjectsPage } = await import("../export-projects.js");
+  const page = renderProjectsPage({
+    counts: { total: 2, active7d: 2, withDocs: 2, git: 2, archived: 0 },
+    projects: [
+      {
+        name: "outer",
+        description: "wrapper",
+        status: "active",
+        kind: "git",
+        activityDate: "2026-11-01",
+        docs: [],
+        git: { branch: "main", commits: 3, dirty: 0 },
+        nestedRepos: ["inner"],
+      },
+      {
+        name: "many",
+        description: "three inside",
+        status: "active",
+        kind: "git",
+        activityDate: "2026-11-02",
+        docs: [],
+        git: { branch: "main", commits: 1, dirty: 0 },
+        nestedRepos: ["a", "b", "c"],
+      },
+    ],
+  });
+  assert.match(page, /nested repo inner/);
+  assert.match(page, /nested repos a, b \+1/);
+});
+
 test("diffExport treats a missing or malformed marker as unknown, not unchanged", () => {
   assert.equal(diffExport([row("alpha")], null), null);
   assert.equal(diffExport([row("alpha")], {}), null);
@@ -88,6 +144,7 @@ test("mark → rescan → diff round trip on a real fixture root", async () => {
     assert.equal(marker.projects.length, 2);
     assert.deepEqual(await exportDiff(before.projects, markerFile), {
       exportedAt: marker.exportedAt,
+      host: null,
       added: [],
       removed: [],
       changed: [],

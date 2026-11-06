@@ -361,9 +361,11 @@ function projExportSummary() {
   const at = new Date(e.exportedAt).toLocaleString();
   const n = e.changed.length + e.added.length;
   const extra = e.removed.length ? `, ${e.removed.length} gone` : "";
+  // The page's own project is not compared: its churn *is* the export.
+  const host = e.host ? ` (${e.host} skipped — the page lives there)` : "";
   return n || e.removed.length
-    ? ` · ${n} changed since export ${at}${extra}`
-    : ` · nothing changed since export ${at}`;
+    ? ` · ${n} changed since export ${at}${extra}${host}`
+    : ` · nothing changed since export ${at}${host}`;
 }
 
 /** Per-card marker for projects that moved since the last projects.html export. */

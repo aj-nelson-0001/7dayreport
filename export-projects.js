@@ -4,6 +4,7 @@
  *
  *   node export-projects.js            # writes public/projects.html
  *   OUT=/tmp/p.html node export-projects.js
+ *   PROJECTS_EXPORT_PAGE=/p.html node export-projects.js   (same knob, longer name)
  *
  * Reuses the same scanner the dashboard's /api/projects route uses, so the
  * page shows exactly what the dashboard shows: one row per directory under
@@ -16,10 +17,16 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { getProjects, markProjectsExport } from "./projects.js";
+import { exportHostFor, getProjects, markProjectsExport } from "./projects.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUT = process.env.OUT || path.join(__dirname, "public", "projects.html");
+
+/** Where the page goes. Overridable so tests (and OUT) can aim it elsewhere. */
+export const PAGE_PATH =
+  process.env.PROJECTS_EXPORT_PAGE || process.env.OUT || path.join(__dirname, "public", "projects.html");
+
+/** The project the page lives in — the one whose own churn the diff ignores. */
+export const PAGE_HOST = exportHostFor(PAGE_PATH);
 
 const esc = (s) =>
   String(s ?? "")
@@ -66,11 +73,17 @@ export function renderProjectsPage(data) {
   ${g.items
     .map((p) => {
       const desc = p.description.replace(/\s+/g, " ").trim();
+      const nested = p.nestedRepos || [];
       const meta = [
         p.kind === "git" ? `git · ${esc(p.git?.branch || "no branch")}` : "directory",
         p.activityDate ? `last activity ${esc(p.activityDate)}` : "no activity recorded",
         p.kind === "git" && p.git?.commits != null ? `${p.git.commits} commits` : null,
         p.docs.length ? `${p.docs.length} progress doc${p.docs.length > 1 ? "s" : ""}` : null,
+        nested.length
+          ? `nested repo${nested.length > 1 ? "s" : ""} ${esc(
+              nested.length > 2 ? `${nested.slice(0, 2).join(", ")} +${nested.length - 2}` : nested.join(", "),
+            )}`
+          : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -209,10 +222,10 @@ export function renderProjectsPage(data) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const data = await getProjects({ force: true });
   const html = renderProjectsPage(data);
-  await writeFile(OUT, html, "utf8");
-  console.log(`wrote ${OUT} (${Buffer.byteLength(html, "utf8")} bytes, ${data.projects.length} projects)`);
+  await writeFile(PAGE_PATH, html, "utf8");
+  console.log(`wrote ${PAGE_PATH} (${Buffer.byteLength(html, "utf8")} bytes, ${data.projects.length} projects)`);
 
   // Remember what this page captured, so the dashboard can list what moved since.
-  const marker = await markProjectsExport(data.projects);
-  console.log(`marked export at ${marker.exportedAt} (data/projects-export.json)`);
+  const marker = await markProjectsExport(data.projects, undefined, PAGE_HOST);
+  console.log(`marked export at ${marker.exportedAt} (data/projects-export.json, ${PAGE_HOST} skipped)`);
 }

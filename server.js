@@ -31,7 +31,7 @@ import {
   buildReport,
 } from "./freebuff.js";
 import { getProjects, loadProjectsHistory, markProjectsExport, invalidateProjects } from "./projects.js";
-import { renderProjectsPage } from "./export-projects.js";
+import { renderProjectsPage, PAGE_PATH, PAGE_HOST } from "./export-projects.js";
 
 const PORT = Number(process.env.PORT || 4177);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -197,19 +197,18 @@ const server = http.createServer(async (req, res) => {
         // into both the file and the marker, so "since export" starts clean.
         const data = await getProjects({ force: true });
         const html = renderProjectsPage(data);
-        const out = path.join(__dirname, "public", "projects.html");
-        await writeFile(out, html, "utf8");
-        // That page is tracked, so writing it dirties this repo: the marker is
-        // taken from a scan *after* the write, or the next load blames the
-        // export itself for an uncommitted change.
-        const after = await getProjects({ force: true });
-        const marker = await markProjectsExport(after.projects);
+        await writeFile(PAGE_PATH, html, "utf8");
+        // Writing the page moves the counts of the project it lives in, so the
+        // marker names that project and diffExport leaves it out: the export
+        // cannot be mistaken for progress, and one scan is enough.
+        const marker = await markProjectsExport(data.projects, undefined, PAGE_HOST);
         // The served payload carries the diff, which this export just emptied.
         invalidateProjects();
         sendJson(res, 200, {
-          wrote: "public/projects.html",
+          wrote: path.relative(__dirname, PAGE_PATH),
           bytes: Buffer.byteLength(html, "utf8"),
-          projects: after.projects.length,
+          projects: data.projects.length,
+          host: marker.host,
           exportedAt: marker.exportedAt,
         });
       } catch (err) {
