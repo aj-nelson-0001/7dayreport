@@ -122,7 +122,9 @@ test("server report + projects contract", async (t) => {
         return;
       }
       assert.ok(cold.json.report, "report payload present");
-      assert.equal(cold.json.cache.ageMs, 0, "forced build just ran");
+      // ageMs is Date.now() - build time, so a just-built copy reads 0-2 ms, not
+      // a guaranteed 0: what matters is fresh, not exactly zero.
+      assert.ok(cold.json.cache.ageMs < 1000, `forced build is fresh (${cold.json.cache.ageMs} ms)`);
       assert.match(cold.json.cache.builtAt, /^\d{4}-\d{2}-\d{2}T/);
 
       await new Promise((r) => setTimeout(r, 25));
@@ -133,7 +135,7 @@ test("server report + projects contract", async (t) => {
 
       const forced = await get(port, "/api/report?force=1");
       assert.notEqual(forced.json.cache.builtAt, cold.json.cache.builtAt, "force rebuilds");
-      assert.equal(forced.json.cache.ageMs, 0);
+      assert.ok(forced.json.cache.ageMs < 1000, `forced rebuild is fresh (${forced.json.cache.ageMs} ms)`);
     });
   } finally {
     child?.kill();
