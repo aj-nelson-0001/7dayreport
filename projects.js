@@ -268,11 +268,8 @@ async function scanProject(root, name) {
   const dir = path.join(root, name);
   // Only a `.git` of its own makes this a repo — see findGitDir(). Porcelain v2
   // then gives branch, ahead/behind and changes in a single spawn.
-  // One status call is also the repo test: porcelain v2 reports the branch and
-  // ahead/behind as header lines, so `rev-parse`, `branch --show-current` and
-  // `status --porcelain` collapse into a single spawn.
   const gitDir = await findGitDir(dir);
-  const statusRaw = await git(dir, "status", "--porcelain=v2", "--branch");
+  const statusRaw = gitDir ? await git(dir, "status", "--porcelain=v2", "--branch") : null;
   const hasGit = statusRaw !== null;
 
   let gitFacts = null;
