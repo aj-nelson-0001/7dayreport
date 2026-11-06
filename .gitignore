@@ -3,3 +3,5 @@ data/history.jsonl
 data/projects-history.jsonl
 *.log
 data/projects-export.json
+public/projects.json
+public/since-snapshot.html

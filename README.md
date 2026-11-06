@@ -144,9 +144,22 @@ is not rewritten and the marker does not advance. Leaving the baseline alone is
 the point: advancing it on a no-op would make the "since export" line trail one
 export behind forever, and rewriting would dirty a tracked page for nothing.
 
+Each write also emits `projects.json` beside the page: the same counts,
+baselines and project rows as machine-readable JSON, for anything that should
+not parse HTML. It is only written when the page is, so a no-op export leaves
+it alone too.
+
+`node export-projects.js --snapshot` writes a second, movement-only page
+(`public/since-snapshot.html`) instead: every project that moved since the
+newest daily snapshot, uncapped, with `NOTHING MOVED` or `NO SNAPSHOT YET` when
+there is nothing to list. It is a view, not a baseline — it never touches the
+marker and is rewritten every run.
+
 Overrides (all optional; tests use them):
 
 - `PROJECTS_EXPORT_PAGE` (or `OUT`) — write the page somewhere else
+- `PROJECTS_EXPORT_JSON` — the JSON copy (default `projects.json` beside the page)
+- `PROJECTS_SINCE_SNAPSHOT_PAGE` — the `--snapshot` page (default `since-snapshot.html` beside the page)
 - `PROJECTS_EXPORT_MARKER` — the baseline file (default `data/projects-export.json`, gitignored)
 - `PROJECTS_ROOT` — the directory scanned (default `~/Projects`)
 - `SEVEN_DAY_PROJECTS_HISTORY_FILE` — snapshots used for the snapshot line

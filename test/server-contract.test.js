@@ -296,7 +296,8 @@ test("export route writes the page and leaves the diff empty", async () => {
     assert.deepEqual(after.json.export.added, []);
     assert.deepEqual(after.json.export.changed, []);
     assert.deepEqual(after.json.export.removed, []);
-    assert.equal(after.json.projects.find((p) => p.name === "alpha").git.dirty, 1, "the write really dirtied alpha");
+    // The page and its JSON copy are both new inside alpha.
+    assert.equal(after.json.projects.find((p) => p.name === "alpha").git.dirty, 2, "the write really dirtied alpha");
   } finally {
     child?.kill();
     await rm(root, { recursive: true, force: true });

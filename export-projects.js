@@ -2,9 +2,10 @@
 /**
  * Export the current project list as a standalone HTML page.
  *
- *   node export-projects.js            # writes public/projects.html
+ *   node export-projects.js            # writes public/projects.html (+ projects.json)
  *   OUT=/tmp/p.html node export-projects.js
  *   PROJECTS_EXPORT_PAGE=/p.html node export-projects.js   (same knob, longer name)
+ *   node export-projects.js --snapshot # only what moved since the newest daily snapshot
  *
  * Reuses the same scanner the dashboard's /api/projects route uses, so the
  * page shows exactly what the dashboard shows: one row per directory under
@@ -27,6 +28,14 @@ export const PAGE_PATH =
 
 /** The project the page lives in — the one whose own churn the diff ignores. */
 export const PAGE_HOST = exportHostFor(PAGE_PATH);
+
+/** Machine-readable copy of the page's facts, written beside it. */
+export const JSON_PATH =
+  process.env.PROJECTS_EXPORT_JSON || path.join(path.dirname(PAGE_PATH), "projects.json");
+
+/** Where `--snapshot` puts its movement-only page. */
+export const SNAPSHOT_PAGE =
+  process.env.PROJECTS_SINCE_SNAPSHOT_PAGE || path.join(path.dirname(PAGE_PATH), "since-snapshot.html");
 
 const esc = (s) =>
   String(s ?? "")
@@ -74,12 +83,87 @@ const GROUPS = [
   ["archived", "Archived", "archived or dated investigation track", "st-archived"],
 ];
 
+const STATUS_CLASS = { active: "st-active", recent: "st-recent", dormant: "st-dormant", archived: "st-archived" };
+
+/**
+ * Every project the snapshot comparison moved, uncapped, as table rows. The
+ * summary line caps at CAP to stay one line; a page about movement should not.
+ */
+function movementSection(data, snapshot) {
+  if (!snapshot?.day) {
+    return `
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h3>NO SNAPSHOT YET</h3>
+          <p>Nothing to compare against — a snapshot row has to be captured first</p>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  const rank = new Map(data.projects.map((p) => [p.name, p]));
+  const entries = [
+    ...snapshot.changed.map((c) => [c.name, c.fields.join(" · ")]),
+    ...snapshot.added.map((n) => [n, "new"]),
+    ...snapshot.removed.map((n) => [n, "gone"]),
+  ];
+
+  if (!entries.length) {
+    return `
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h3>NOTHING MOVED</h3>
+          <p>since the ${esc(snapshot.day)} snapshot</p>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  return `
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h3>WHAT MOVED</h3>
+          <p>since the ${esc(snapshot.day)} snapshot</p>
+        </div>
+        <div class="count">${entries.length} PROJECT${entries.length === 1 ? "" : "S"}</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Project</th><th>What changed</th></tr></thead>
+          <tbody>
+  ${entries
+    .map(([name, change]) => {
+      const cls = STATUS_CLASS[rank.get(name)?.status] || "st-archived";
+      return `          <tr>
+              <td><span class="st ${cls}">${esc(name)}</span></td>
+              <td class="change">${esc(change)}</td>
+            </tr>`;
+    })
+    .join("\n")}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
 /**
  * Render the standalone projects page for one scan. Pure: no I/O, so the
  * server can write the same page the CLI writes (POST /api/projects/export).
+ * `movementOnly` renders just the snapshot comparison (CLI --snapshot).
  */
-export function renderProjectsPage(data, { since = null, snapshot = null } = {}) {
-  const baselines = [sinceNote(since), snapshotNote(snapshot)].filter(Boolean).join("\n  ");
+export function renderProjectsPage(data, { since = null, snapshot = null, movementOnly = false, generatedAt = new Date() } = {}) {
+  // The movement page's own table already enumerates every mover, so its
+  // baseline strip states the count instead of repeating a capped summary.
+  const moved = snapshot ? snapshot.changed.length + snapshot.added.length + snapshot.removed.length : 0;
+  const movementNote = snapshot
+    ? `<div class="since">SINCE THE ${esc(snapshot.day)} SNAPSHOT: ${moved} PROJECT${moved === 1 ? "" : "S"} MOVED</div>`
+    : `<div class="since">SINCE THE SNAPSHOT: NO SNAPSHOT YET</div>`;
+  const baselines = movementOnly
+    ? movementNote
+    : [sinceNote(since), snapshotNote(snapshot)].filter(Boolean).join("\n  ");
   const groups = GROUPS.map(([key, label, note, cls]) => ({
     key,
     label,
@@ -135,14 +219,14 @@ export function renderProjectsPage(data, { since = null, snapshot = null } = {})
     .join("\n");
 
   const c = data.counts;
-  const generated = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const generated = new Date(generatedAt).toISOString().slice(0, 16).replace("T", " ");
   return `<!doctype html>
   <html lang="en">
   <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080807">
-  <title>Projects — 7dayreport export</title>
+  <title>${movementOnly ? `Since ${esc(snapshot?.day ?? "the snapshot")} — movement` : "Projects"} — 7dayreport export</title>
   <style>
   :root {
     color-scheme: dark;
@@ -211,6 +295,7 @@ export function renderProjectsPage(data, { since = null, snapshot = null } = {})
   .st-archived { background: #1b1a16; color: var(--muted); }
   .facts { color: var(--muted); font-size: 11px; white-space: nowrap;
            text-align: right; }
+  .change { color: var(--cream); font-size: 12px; }
   .muted { color: var(--muted); }
   .footer { border-top: 1px solid #282217; margin-top: 38px; padding-top: 17px;
             display: flex; justify-content: space-between; gap: 12px;
@@ -229,8 +314,8 @@ export function renderProjectsPage(data, { since = null, snapshot = null } = {})
       <div class="brand">
         <div class="mark">P</div>
         <div>
-          <h1>PROJECTS / ~/Projects</h1>
-          <p>7dayreport export · same scanner as the dashboard's projects panel</p>
+          <h1>${movementOnly ? "WHAT MOVED / ~/Projects" : "PROJECTS / ~/Projects"}</h1>
+          <p>${movementOnly ? `7dayreport export · since the ${esc(snapshot?.day ?? "newest")} snapshot` : "7dayreport export · same scanner as the dashboard's projects panel"}</p>
         </div>
       </div>
       <div class="updated">GENERATED<br><strong>${esc(generated)}</strong></div>
@@ -244,16 +329,37 @@ export function renderProjectsPage(data, { since = null, snapshot = null } = {})
       <span class="tag">${c.archived} ARCHIVED</span>
     </div>
   ${baselines}
-  ${rows}
+  ${movementOnly ? movementSection(data, snapshot) : rows}
     <footer class="footer">
       <span>Black / amber edition · matches AI_Dashboard palette</span>
       <span>One HTML file, no external assets — opens straight from disk</span>
-      <span>Regenerate with <code>node export-projects.js</code></span>
+      <span>Regenerate with <code>node export-projects.js${movementOnly ? " --snapshot" : ""}</code></span>
     </footer>
   </div>
   </body>
   </html>
 `;
+}
+
+/**
+ * The page's facts as JSON, for tools that should not parse HTML. Same
+ * baselines and projects as the page, written in the same export step.
+ */
+export function projectsJson(data, { since = null, snapshot = null, generatedAt = new Date() } = {}) {
+  return (
+    JSON.stringify(
+      {
+        generatedAt: new Date(generatedAt).toISOString(),
+        host: PAGE_HOST,
+        counts: data.counts,
+        since,
+        snapshot,
+        projects: data.projects,
+      },
+      null,
+      2,
+    ) + "\n"
+  );
 }
 
 const CLOCK = /GENERATED<br><strong>[^<]*<\/strong>/;
@@ -285,10 +391,12 @@ export async function exportProjectsPage(data) {
   const snapshot = await snapshotDiff(data.projects);
   const existing = await readFile(PAGE_PATH, "utf8").catch(() => null);
 
-  const html = renderProjectsPage(data, { since, snapshot });
-  const result = (wrote, host, exportedAt, bytes = existing, marked = true) => ({
+  const generatedAt = new Date();
+  const html = renderProjectsPage(data, { since, snapshot, generatedAt });
+  const result = (wrote, host, exportedAt, bytes = existing, marked = true, json = null) => ({
     wrote,
     marked,
+    json,
     bytes: Buffer.byteLength(bytes, "utf8"),
     projects: data.projects.length,
     host,
@@ -303,19 +411,43 @@ export async function exportProjectsPage(data) {
   if (existing && quiet) {
     if (samePage(existing, html, { withSince: false })) return result(false, PAGE_HOST, since.exportedAt);
     await writeFile(PAGE_PATH, html, "utf8");
-    return result(true, PAGE_HOST, since.exportedAt, html, false);
+    await writeFile(JSON_PATH, projectsJson(data, { since, snapshot, generatedAt }), "utf8");
+    return result(true, PAGE_HOST, since.exportedAt, html, false, JSON_PATH);
   }
 
   if (samePage(existing, html)) return result(false, PAGE_HOST, since?.exportedAt ?? null, existing, false);
 
   await writeFile(PAGE_PATH, html, "utf8");
+  await writeFile(JSON_PATH, projectsJson(data, { since, snapshot, generatedAt }), "utf8");
   // Remember what this page captured, so the dashboard can list what moved since.
   const marker = await markProjectsExport(data.projects, undefined, PAGE_HOST);
-  return result(true, marker.host, marker.exportedAt, html);
+  return result(true, marker.host, marker.exportedAt, html, true, JSON_PATH);
+}
+
+/**
+ * Render and write `--snapshot`: only what moved since the newest daily
+ * snapshot. A view, not a baseline — it never touches the marker.
+ */
+export async function exportSnapshotPage(data, { page = SNAPSHOT_PAGE, history } = {}) {
+  const snapshot = await snapshotDiff(data.projects, history);
+  const html = renderProjectsPage(data, { snapshot, movementOnly: true });
+  await writeFile(page, html, "utf8");
+  return { wrote: page, bytes: Buffer.byteLength(html, "utf8"), projects: data.projects.length, day: snapshot?.day ?? null };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const data = await getProjects({ force: true });
+
+  if (process.argv.includes("--snapshot")) {
+    const view = await exportSnapshotPage(data);
+    console.log(
+      view.day
+        ? `wrote ${view.wrote} (${view.bytes} bytes, ${view.projects} projects; moved since the ${view.day} snapshot)`
+        : `wrote ${view.wrote} (${view.bytes} bytes, ${view.projects} projects; no snapshot to compare against)`,
+    );
+    process.exit(0);
+  }
+
   const result = await exportProjectsPage(data);
   const where = process.env.PROJECTS_EXPORT_MARKER || "data/projects-export.json";
 
@@ -329,4 +461,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`wrote ${PAGE_PATH} (${result.bytes} bytes, ${result.projects} projects)`);
     console.log(`marked export at ${result.exportedAt} (${where}${PAGE_HOST ? `, ${PAGE_HOST} skipped` : ""})`);
   }
+  if (result.json) console.log(`wrote ${result.json} (same facts, JSON)`);
 }

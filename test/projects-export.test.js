@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -313,5 +313,101 @@ test("mark → rescan → diff round trip on a real fixture root", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(path.dirname(markerFile), { recursive: true, force: true });
+  }
+});
+
+/** A scan row with the fields diffSnapshot reads. */
+const snapRow = (name, { files = 1, commits = 1, status = "active", done = 0, open = 0 } = {}) => ({
+  name,
+  files,
+  status,
+  docs: [{ done, open }],
+  kind: "git",
+  description: `${name} fixture`,
+  activityDate: "2026-11-01",
+  git: { branch: "main", commits, dirty: 0 },
+  nestedRepos: [],
+});
+
+test("the movement page lists every mover instead of a capped line", async () => {
+  const { renderProjectsPage } = await import("../export-projects.js");
+  const projects = Array.from({ length: 8 }, (_, i) => snapRow(`p${i}`, { commits: 2 }));
+  const snapshot = {
+    day: "2026-11-05",
+    added: ["newbie"],
+    removed: ["gone"],
+    changed: projects.map((p) => ({ name: p.name, fields: ["commits 1→2"] })),
+  };
+  const page = renderProjectsPage(
+    { counts: { total: 8, active7d: 8, withDocs: 0, git: 8, archived: 0 }, projects },
+    { snapshot, movementOnly: true },
+  );
+
+  assert.match(page, /WHAT MOVED/);
+  assert.match(page, /since the 2026-11-05 snapshot/);
+  for (const name of [...projects.map((p) => p.name), "newbie", "gone"]) assert.match(page, new RegExp(name));
+  // The summary line caps at five; a page about movement must not.
+  assert.doesNotMatch(page, /\+\d+ more/);
+  assert.doesNotMatch(page, /<th>Description<\/th>/);
+});
+
+test("the movement page says so when there is nothing to compare", async () => {
+  const { renderProjectsPage } = await import("../export-projects.js");
+  const data = { counts: { total: 1, active7d: 1, withDocs: 0, git: 1, archived: 0 }, projects: [snapRow("alpha")] };
+
+  assert.match(renderProjectsPage(data, { snapshot: null, movementOnly: true }), /NO SNAPSHOT YET/);
+  assert.match(
+    renderProjectsPage(data, { snapshot: { day: "2026-11-05", added: [], removed: [], changed: [] }, movementOnly: true }),
+    /NOTHING MOVED/,
+  );
+});
+
+test("the JSON copy carries the page's counts and both baselines", async () => {
+  const { projectsJson } = await import("../export-projects.js");
+  const data = { counts: { total: 1, active7d: 1, withDocs: 0, git: 1, archived: 0 }, projects: [snapRow("alpha")] };
+  const since = { exportedAt: "2026-11-06T00:00:00.000Z", added: [], removed: [], changed: [] };
+  const snapshot = { day: "2026-11-05", added: [], removed: [], changed: [] };
+
+  const json = JSON.parse(projectsJson(data, { since, snapshot, generatedAt: "2026-11-06T10:00:00Z" }));
+  assert.equal(json.generatedAt, "2026-11-06T10:00:00.000Z");
+  assert.deepEqual(json.counts, data.counts);
+  assert.deepEqual(json.since, since);
+  assert.equal(json.snapshot.day, "2026-11-05");
+  assert.equal(json.projects.length, 1);
+  assert.equal(json.projects[0].name, "alpha");
+});
+
+test("--snapshot renders only what moved since the newest snapshot", async () => {
+  const { exportSnapshotPage } = await import("../export-projects.js");
+  const state = await mkdtemp(path.join(os.tmpdir(), "seven-day-snapshot-"));
+  const history = path.join(state, "history.jsonl");
+  await writeFile(
+    history,
+    JSON.stringify({
+      day: "2026-11-05",
+      projects: [
+        { name: "alpha", commits: 1, files: 1, done: 0, open: 0, status: "active" },
+        { name: "gone", commits: null, files: 0, done: 0, open: 0, status: "dormant" },
+      ],
+    }) + "\n",
+  );
+
+  try {
+    const page = path.join(state, "since.html");
+    const data = {
+      counts: { total: 1, active7d: 1, withDocs: 0, git: 1, archived: 0 },
+      projects: [snapRow("alpha", { files: 2, commits: 4 })],
+    };
+    const view = await exportSnapshotPage(data, { page, history });
+    assert.equal(view.day, "2026-11-05");
+
+    const html = await readFile(page, "utf8");
+    assert.match(html, /WHAT MOVED/);
+    assert.match(html, /commits 1→4/);
+    assert.match(html, /files 1→2/);
+    assert.match(html, /gone/);
+    assert.doesNotMatch(html, /<th>Description<\/th>/);
+  } finally {
+    await rm(state, { recursive: true, force: true });
   }
 });
