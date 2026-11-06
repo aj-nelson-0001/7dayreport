@@ -37,6 +37,8 @@ node backfill-streak.js   # fill days the logger missed with streak-derived rows
                           # (activity + streak only — never spend/balance)
 node export-projects.js  # write public/projects.html — a static snapshot of
                           # the project list (served at /projects.html)
+node export-projects.js --snapshot  # only what moved since the newest snapshot
+node projects-moved.js   # print that movement from the exported projects.json
 ./7dayreport.sh          # one-shot: snapshot today, start the server if
                           # it isn't running, open the dashboard
 ```
@@ -153,7 +155,9 @@ it alone too.
 (`public/since-snapshot.html`) instead: every project that moved since the
 newest daily snapshot, uncapped, with `NOTHING MOVED` or `NO SNAPSHOT YET` when
 there is nothing to list. It is a view, not a baseline — it never touches the
-marker and is rewritten every run.
+marker and is rewritten every run. The dashboard's **moved** link renders the
+same view on demand at `/api/projects/moved`, so it is never stale, and
+`node projects-moved.js` prints it as text from `projects.json`.
 
 Overrides (all optional; tests use them):
 
@@ -189,6 +193,7 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 | `/api/history` | GET | raw history rows (inspection) |
 | `/api/projects` | GET | `{ projects }` — progress across `~/Projects` (git facts + doc summaries, cached ~60s; `?force=1` rescans) |
 | `/api/projects/history` | GET | `{ rows }` — daily projects snapshots (progress over time) |
+| `/api/projects/moved` | GET | the movement-only page as HTML, rendered on demand from the newest snapshot (the dashboard's `moved` link) |
 | `/api/projects/export` | POST | write `public/projects.html` and mark it as the baseline; `{ wrote, unchanged, bytes, projects, host, exportedAt }` — `wrote: null`/`unchanged: true` when nothing moved |
 | `/projects.html` | GET | static export of the project list (regenerate with `node export-projects.js`) |
 
@@ -201,7 +206,10 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 - `server.js` — HTTP server + `--print` text mode
 - `export-projects.js` — writes `public/projects.html`, a standalone HTML
   export of the current project list (same scanner as `/api/projects`), with
-  the export/snapshot baseline lines and the no-op rule above
+  the export/snapshot baseline lines and the no-op rule above; `--snapshot`
+  writes the movement-only page instead
+- `projects-moved.js` — prints what moved since the newest snapshot from the
+  exported `projects.json` (read-only, no scan)
 - `snapshot.js` — daily logger CLI (Freebuff state + projects progress row)
 - `backfill-streak.js` — writes `source: "streak-backfill"` rows for days with
   no snapshot: streak length derived from the newest real snapshot, `session`

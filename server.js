@@ -14,6 +14,7 @@
  *   GET  /api/projects   → { projects } — progress across ~/Projects (cached ~60s)
  *   POST /api/projects/export  → writes public/projects.html and marks it, so the
  *                        dashboard can say what moved since you last looked
+ *   GET  /api/projects/moved   → the movement-only page (HTML) for the newest snapshot
  *   GET  /api/projects/history → { rows } — daily projects snapshots (progress over time)
  *
  * Zero npm dependencies: Node's built-in http + fetch.
@@ -30,8 +31,8 @@ import {
   captureSnapshot,
   buildReport,
 } from "./freebuff.js";
-import { getProjects, loadProjectsHistory, invalidateProjects } from "./projects.js";
-import { exportProjectsPage, PAGE_PATH } from "./export-projects.js";
+import { getProjects, loadProjectsHistory, invalidateProjects, snapshotDiff } from "./projects.js";
+import { exportProjectsPage, renderProjectsPage, PAGE_PATH } from "./export-projects.js";
 
 const PORT = Number(process.env.PORT || 4177);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -212,6 +213,20 @@ const server = http.createServer(async (req, res) => {
           host: result.host,
           exportedAt: result.exportedAt,
         });
+      } catch (err) {
+        sendJson(res, 502, { error: String(err.message || err) });
+      }
+      return;
+    }
+
+    // Same movement-only view as `export-projects.js --snapshot`, rendered on
+    // demand: a link from the dashboard never goes stale and writes no file.
+    if (url.pathname === "/api/projects/moved" && req.method === "GET") {
+      try {
+        const data = await getProjects();
+        const snapshot = await snapshotDiff(data.projects);
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(renderProjectsPage(data, { snapshot, movementOnly: true }));
       } catch (err) {
         sendJson(res, 502, { error: String(err.message || err) });
       }

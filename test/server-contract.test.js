@@ -15,7 +15,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -279,6 +279,16 @@ test("export route writes the page and leaves the diff empty", async () => {
     assert.match(html, /alpha/);
     assert.equal(JSON.parse(await readFile(marker, "utf8")).host, "alpha");
 
+    // The JSON copy beside the page carries the same facts.
+    const jsonCopy = path.join(alpha, "projects.json");
+    const copy = await readFile(jsonCopy, "utf8");
+    const facts = JSON.parse(copy);
+    assert.equal(facts.host, "alpha");
+    assert.equal(facts.counts.total, 1);
+    assert.equal(facts.projects[0].name, "alpha");
+    assert.equal(facts.since, null, "a first export has no baseline");
+    assert.equal(facts.snapshot, null, "and no snapshot history was pinned");
+
     // Exporting again with nothing to report must not rewrite the page or move
     // the baseline: a tracked projects.html is not dirtied by a repeat export.
     const marked = await readFile(marker, "utf8");
@@ -288,6 +298,7 @@ test("export route writes the page and leaves the diff empty", async () => {
     assert.equal(again.exportedAt, body.exportedAt);
     assert.equal(await readFile(page, "utf8"), html, "page bytes unchanged");
     assert.equal(await readFile(marker, "utf8"), marked, "baseline unchanged");
+    assert.equal(await readFile(jsonCopy, "utf8"), copy, "JSON copy untouched on a no-op");
 
     // The page is now untracked inside alpha, and alpha is the page's host:
     // the very next load must still say nothing moved.
@@ -298,6 +309,73 @@ test("export route writes the page and leaves the diff empty", async () => {
     assert.deepEqual(after.json.export.removed, []);
     // The page and its JSON copy are both new inside alpha.
     assert.equal(after.json.projects.find((p) => p.name === "alpha").git.dirty, 2, "the write really dirtied alpha");
+
+    // The movement view is rendered on demand: no snapshot row here, so it
+    // says so rather than 404ing or writing a file.
+    const moved = await fetch(`http://127.0.0.1:${port}/api/projects/moved`);
+    assert.equal(moved.status, 200);
+    assert.match(moved.headers.get("content-type"), /text\/html/);
+    assert.match(await moved.text(), /NO SNAPSHOT YET/);
+  } finally {
+    child?.kill();
+    await rm(root, { recursive: true, force: true });
+    await rm(state, { recursive: true, force: true });
+  }
+});
+
+test("the moved route renders the snapshot diff without writing a file", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "seven-day-moved-"));
+  const state = await mkdtemp(path.join(tmpdir(), "seven-day-moved-state-"));
+  const port = await freePort();
+  let child;
+
+  try {
+    const alpha = path.join(root, "alpha");
+    await mkdir(alpha);
+    await writeFile(path.join(alpha, "README.md"), "# alpha\n\nFixture repo.\n");
+    execFileSync("git", ["init", "-q"], { cwd: alpha });
+    execFileSync("git", ["add", "README.md"], { cwd: alpha });
+    execFileSync(
+      "git",
+      ["-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "first"],
+      { cwd: alpha },
+    );
+
+    const history = path.join(state, "history.jsonl");
+    await writeFile(
+      history,
+      JSON.stringify({
+        day: "2026-11-01",
+        projects: [
+          { name: "alpha", commits: 0, files: 0, done: 0, open: 0, status: "active" },
+          { name: "gone", commits: null, files: 0, done: 0, open: 0, status: "dormant" },
+        ],
+      }) + "\n",
+    );
+
+    child = spawn(process.execPath, ["server.js"], {
+      cwd: REPO,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        HOST: "127.0.0.1",
+        PROJECTS_ROOT: root,
+        PROJECTS_EXPORT_PAGE: path.join(state, "page.html"),
+        PROJECTS_EXPORT_MARKER: path.join(state, "marker.json"),
+        SEVEN_DAY_PROJECTS_HISTORY_FILE: history,
+      },
+      stdio: "ignore",
+    });
+    await waitForServer(port, child);
+
+    const moved = await get(port, "/api/projects/moved");
+    assert.equal(moved.status, 200);
+    assert.match(moved.text, /WHAT MOVED/);
+    assert.match(moved.text, /SINCE THE 2026-11-01 SNAPSHOT: 2 PROJECTS MOVED/);
+    assert.match(moved.text, /alpha[\s\S]*?commits 0→1/);
+    assert.match(moved.text, /gone/);
+    // A view, not an export: nothing is written into the scanned tree.
+    assert.deepEqual(await readdir(root), ["alpha"]);
   } finally {
     child?.kill();
     await rm(root, { recursive: true, force: true });

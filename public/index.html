@@ -120,7 +120,11 @@
   .projSearch { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
                 padding: 5px 9px; font-size: 12.5px; width: 210px; }
   .projSearch:focus { outline: none; border-color: var(--accent); }
-  .projExportBtn { margin-left: auto; padding: 5px 11px; font-size: 12px; }
+  .projLinks { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .projLink { font-size: 12px; color: var(--amber); text-decoration: none;
+              border-bottom: 1px dotted currentColor; }
+  .projLink:hover { color: var(--cream); }
+  .projExportBtn { padding: 5px 11px; font-size: 12px; }
   .projExportBtn:disabled { opacity: .55; cursor: default; }
   .filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
   .chip { font-size: 11.5px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--line);
@@ -190,6 +194,11 @@
       </select>
       <input id="projSearch" class="projSearch" type="search" placeholder="Search projects & docs…" aria-label="Search projects and docs">
       <span id="projShown"></span>
+      <span class="projLinks">
+        <a id="projPageLink" class="projLink" href="/projects.html" target="_blank" rel="noreferrer" style="display:none" title="Open the exported projects.html">page</a>
+        <a id="projJsonLink" class="projLink" href="/projects.json" target="_blank" rel="noreferrer" style="display:none" title="The same facts as JSON">json</a>
+        <a id="projMovedLink" class="projLink" href="/api/projects/moved" target="_blank" rel="noreferrer" title="Only what moved since the newest daily snapshot">moved</a>
+      </span>
       <button id="projExportBtn" class="projExportBtn" title="Write public/projects.html from a fresh scan and mark it as the baseline">Export page</button>
     </div>
     <div class="projGrid" id="projGrid"></div>
@@ -466,6 +475,11 @@ function renderProjects() {
     `· ${counts.total} total · ${counts.active7d} active this week · ${counts.git} git · ${counts.archived} archived · scanned ${new Date(generatedAt).toLocaleTimeString()}` +
     (PROJ_SNAP ? ` · vs snapshot ${PROJ_SNAP.day}` : " · no snapshot yet (run node snapshot.js)") +
     projExportSummary();
+
+  // The page and its JSON only exist once something has been exported; the
+  // movement view is rendered on demand, so it is always available.
+  document.getElementById("projPageLink").style.display = PROJ.export ? "" : "none";
+  document.getElementById("projJsonLink").style.display = PROJ.export ? "" : "none";
 
   // Filter chips: all / git / dirs / each status present.
   const statuses = STATUS_ORDER.filter((s) => projects.some((p) => p.status === s));
