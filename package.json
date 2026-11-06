@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "log": "node snapshot.js",
-    "print": "node server.js --print"
+    "print": "node server.js --print",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"

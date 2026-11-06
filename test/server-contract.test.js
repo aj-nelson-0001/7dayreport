@@ -1,0 +1,142 @@
+/**
+ * Contract test for the dashboard server's two JSON routes.
+ *
+ * Boots the real server.js as a child process on a free port against a
+ * throwaway PROJECTS_ROOT, so the assertions cover the code the dashboard
+ * actually runs: /api/projects caching + shape, and /api/report's
+ * {report, cache:{builtAt, ageMs}} contract (ageMs 0 when the build just ran,
+ * > 0 when a cached copy is served, reset by ?force=1).
+ *
+ * The report build reads live Freebuff credentials; where those are missing
+ * the route answers 502 and that half of the test skips rather than failing.
+ *
+ * Zero npm dependencies: node:test + node:assert.
+ */
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+/** Ask the OS for an unused port, then hand it to the child. */
+async function freePort() {
+  const srv = net.createServer();
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+  await new Promise((resolve) => srv.close(resolve));
+  return port;
+}
+
+async function get(port, pathname) {
+  const res = await fetch(`http://127.0.0.1:${port}${pathname}`);
+  const text = await res.text();
+  return { status: res.status, json: res.headers.get("content-type")?.includes("json") ? JSON.parse(text) : null, text };
+}
+
+async function waitForServer(port, child) {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`server exited early (${child.exitCode})`);
+    try {
+      const res = await get(port, "/api/projects");
+      if (res.status === 200) return;
+    } catch {
+      // not listening yet
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("server did not become ready within 15s");
+}
+
+test("server report + projects contract", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "seven-day-projects-"));
+  const port = await freePort();
+  let child;
+
+  await mkdir(path.join(root, "alpha"));
+  await writeFile(path.join(root, "alpha", "README.md"), "# alpha\n");
+  execFileSync("git", ["init", "-q"], { cwd: path.join(root, "alpha") });
+  execFileSync("git", ["add", "README.md"], { cwd: path.join(root, "alpha") });
+  execFileSync(
+    "git",
+    ["-c", "user.email=test@example.invalid", "-c", "user.name=test", "commit", "-qm", "first"],
+    { cwd: path.join(root, "alpha") },
+  );
+
+  await mkdir(path.join(root, "beta"));
+  await writeFile(path.join(root, "beta", "NOTES.md"), "# beta\n");
+
+  try {
+    child = spawn(process.execPath, ["server.js"], {
+      cwd: REPO,
+      env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", PROJECTS_ROOT: root, REPORT_CACHE_MS: "30000" },
+      stdio: "ignore",
+    });
+    await waitForServer(port, child);
+
+    await t.test("/api/projects reports the fixture's repos and plain directories", async () => {
+      const { status, json } = await get(port, "/api/projects?force=1");
+      assert.equal(status, 200);
+      assert.deepEqual(json.counts, {
+        total: 2,
+        git: 1,
+        dirs: 1,
+        active7d: 2,
+        archived: 0,
+        withDocs: 2,
+      });
+      assert.match(json.generatedAt, /^\d{4}-\d{2}-\d{2}T/);
+
+      const alpha = json.projects.find((p) => p.name === "alpha");
+      const beta = json.projects.find((p) => p.name === "beta");
+      assert.equal(alpha.kind, "git");
+      assert.equal(alpha.git.commits, 1);
+      assert.equal(alpha.git.lastCommitSubject, "first");
+
+      // A directory that only lives inside another repo must not borrow its facts.
+      assert.equal(beta.kind, "dir");
+      assert.ok(!beta.git, "plain directory carries no git facts");
+    });
+
+    await t.test("/api/projects serves the cached scan until force=1", async () => {
+      const first = await get(port, "/api/projects?force=1");
+      const cached = await get(port, "/api/projects");
+      assert.equal(cached.json.generatedAt, first.json.generatedAt, "second read is the cached payload");
+
+      await writeFile(path.join(root, "beta", "SECOND.md"), "more\n");
+      const forced = await get(port, "/api/projects?force=1");
+      assert.notEqual(forced.json.generatedAt, first.json.generatedAt, "force re-scans");
+      assert.equal(forced.json.projects.find((p) => p.name === "beta").files, 2);
+    });
+
+    await t.test("/api/report reports cache age and resets it on force=1", async (t2) => {
+      const cold = await get(port, "/api/report?force=1");
+      if (cold.status !== 200) {
+        t2.skip(`live Freebuff report unavailable here (HTTP ${cold.status})`);
+        return;
+      }
+      assert.ok(cold.json.report, "report payload present");
+      assert.equal(cold.json.cache.ageMs, 0, "forced build just ran");
+      assert.match(cold.json.cache.builtAt, /^\d{4}-\d{2}-\d{2}T/);
+
+      await new Promise((r) => setTimeout(r, 25));
+      const cached = await get(port, "/api/report");
+      assert.equal(cached.json.cache.builtAt, cold.json.cache.builtAt, "same build served from cache");
+      assert.ok(cached.json.cache.ageMs > 0, "age grows while cached");
+      assert.deepEqual(cached.json.report, cold.json.report, "cached body equals built body");
+
+      const forced = await get(port, "/api/report?force=1");
+      assert.notEqual(forced.json.cache.builtAt, cold.json.cache.builtAt, "force rebuilds");
+      assert.equal(forced.json.cache.ageMs, 0);
+    });
+  } finally {
+    child?.kill();
+    await rm(root, { recursive: true, force: true });
+  }
+});
