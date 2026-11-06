@@ -391,6 +391,15 @@ function projDelta(p) {
   return `<div class="projDelta">since snapshot ${PROJ_SNAP.day}: <b>${bits.join(" · ")}</b></div>`;
 }
 
+/** Names of repos checked out inside a project, or "" when there are none. */
+function nestedLabel(p, max = 2) {
+  const list = p.nestedRepos || [];
+  if (!list.length) return "";
+  const shown = list.slice(0, max).join(", ");
+  const more = list.length > max ? ` +${list.length - max}` : "";
+  return `${list.length === 1 ? "nested repo" : "nested repos"} ${shown}${more}`;
+}
+
 function projCard(p) {
   const facts = [];
   if (p.kind === "git") {
@@ -403,6 +412,9 @@ function projCard(p) {
   } else {
     facts.push(`${fmt(p.files)} files · newest <b>${p.newestFile || "—"}</b>`);
   }
+  // A checkout inside the directory is its own repo; say so rather than let
+  // the parent look like the thing that changed.
+  if (nestedLabel(p)) facts.push(`↳ ${esc(nestedLabel(p))}`);
 
   let docs = "";
   if (!p.docs.length) {
@@ -571,6 +583,7 @@ function openProjModal(p) {
     <div class="projMeta">${p.kind === "git" ? "git repo" : "directory"} · activity <b>${ago(p.daysSinceActivity)}</b>${p.activityDate ? ` (${p.activityDate})` : ""} · ${fmt(p.files)} files · ${p.docs.length} progress doc${p.docs.length === 1 ? "" : "s"}</div>
     ${p.description ? `<div class="projDesc">${esc(p.description)}</div>` : ""}
     ${gitBlock}
+    ${(p.nestedRepos || []).length ? `<div class="docBlock"><div class="secTitle">nested repos</div><div class="projMeta">${p.nestedRepos.map((r) => `<code>${esc(r)}</code>`).join(" · ")}<br>scanned only to depth 2 — deeper checkouts are not listed</div></div>` : ""}
     ${docsHtml}
     ${commitsHtml}
     ${projDelta(p)}`;

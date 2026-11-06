@@ -193,6 +193,10 @@ function docPriority(name) {
 async function newestFile(dir, { statDepth = 2 } = {}) {
   let best = null;
   let files = 0;
+  // Repos checked out inside this project. `.git` is pruned from the walk
+  // anyway, so the directory entry is free to note here; the walk stops at
+  // depth 2, so deeper checkouts stay unseen (nestedRepos says which it saw).
+  const nested = [];
   const walk = async (d, depth) => {
     let entries;
     try {
@@ -202,6 +206,11 @@ async function newestFile(dir, { statDepth = 2 } = {}) {
     }
     for (const e of entries) {
       if (e.name.startsWith(".") && depth === 0 && e.isDirectory()) continue;
+      if (e.name === ".git" && e.isDirectory()) {
+        const rel = path.relative(dir, d);
+        if (rel) nested.push(rel);
+        continue;
+      }
       if (e.isDirectory()) {
         if (depth < 2 && !SKIP_DIRS.has(e.name)) await walk(path.join(d, e.name), depth + 1);
         continue;
@@ -218,7 +227,11 @@ async function newestFile(dir, { statDepth = 2 } = {}) {
     }
   };
   await walk(dir, 0);
-  return { files, newest: best ? best.mtime.toISOString() : null };
+  return {
+    files,
+    newest: best ? best.mtime.toISOString() : null,
+    nestedRepos: [...new Set(nested)].sort(),
+  };
 }
 
 /** Read the project's most progress-like markdown docs (≤ 3). */
@@ -347,6 +360,7 @@ async function scanProject(root, name) {
     activityDate,
     git: gitFacts,
     files: fsFacts.files,
+    nestedRepos: fsFacts.nestedRepos || [],
     newestFile: fsFacts.newest ? fsFacts.newest.slice(0, 10) : null,
     docs,
     description:
