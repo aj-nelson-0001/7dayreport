@@ -555,6 +555,53 @@ export function diffExport(projects, marker) {
   return { exportedAt: marker.exportedAt, host, added, removed, changed };
 }
 
+/**
+ * What moved since a daily snapshot row. Pure; null when there is no snapshot
+ * to compare against (no snapshot is not "nothing changed").
+ *
+ * The dashboard's per-project deltas are computed in the browser from the same
+ * rows; this is the same comparison in one place, for the exported page.
+ */
+export function diffSnapshot(projects, snapshot) {
+  if (!snapshot?.day || !Array.isArray(snapshot.projects)) return null;
+
+  const before = new Map(snapshot.projects.map((r) => [r.name, r]));
+  const added = [];
+  const changed = [];
+  for (const p of projects) {
+    const prev = before.get(p.name);
+    if (!prev) {
+      added.push(p.name);
+      continue;
+    }
+    const commits = p.kind === "git" ? (p.git?.commits ?? null) : null;
+    const done = p.docs.reduce((n, d) => n + (d.done || 0), 0);
+    const open = p.docs.reduce((n, d) => n + (d.open || 0), 0);
+    const fields = [];
+    if (prev.commits != null && commits != null && commits !== prev.commits)
+      fields.push(`commits ${prev.commits}→${commits}`);
+    if (prev.files !== p.files) fields.push(`files ${prev.files}→${p.files}`);
+    if (prev.done !== done) fields.push(`done ${prev.done}→${done}`);
+    if (prev.open !== open) fields.push(`open ${prev.open}→${open}`);
+    if (prev.status !== p.status) fields.push(`status ${prev.status}→${p.status}`);
+    if (fields.length) changed.push({ name: p.name, fields });
+  }
+  const removed = snapshot.projects.map((r) => r.name).filter((n) => !projects.some((p) => p.name === n));
+  return { day: snapshot.day, added, removed, changed };
+}
+
+/** Newest snapshot row from the history map, or null when it is empty. */
+export function newestSnapshot(history) {
+  let newest = null;
+  for (const row of history.values()) if (!newest || row.day > newest.day) newest = row;
+  return newest;
+}
+
+/** Read the newest daily snapshot and compare — null when none exists yet. */
+export async function snapshotDiff(projects, file = PROJECTS_HISTORY_FILE) {
+  return diffSnapshot(projects, newestSnapshot(await loadProjectsHistory(file)));
+}
+
 /** Read the marker and compare — null when no export has run yet. */
 export async function exportDiff(projects, file = EXPORT_MARKER) {
   let marker;

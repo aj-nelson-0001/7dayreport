@@ -20,7 +20,7 @@
  */
 
 import http from "node:http";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -30,8 +30,8 @@ import {
   captureSnapshot,
   buildReport,
 } from "./freebuff.js";
-import { exportDiff, getProjects, loadProjectsHistory, markProjectsExport, invalidateProjects } from "./projects.js";
-import { renderProjectsPage, PAGE_PATH, PAGE_HOST } from "./export-projects.js";
+import { getProjects, loadProjectsHistory, invalidateProjects } from "./projects.js";
+import { exportProjectsPage, PAGE_PATH } from "./export-projects.js";
 
 const PORT = Number(process.env.PORT || 4177);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -193,25 +193,24 @@ const server = http.createServer(async (req, res) => {
 
     if (url.pathname === "/api/projects/export" && req.method === "POST") {
       try {
-        // Same page the CLI writes, from the same scanner: a fresh scan goes
-        // into both the file and the marker, so "since export" starts clean.
+        // Same page the CLI writes, from the same scanner and the same path:
+        // a fresh scan goes into both the file and the marker, so "since
+        // export" starts clean. Writing the page moves the counts of the
+        // project it lives in, so the marker names that project and diffExport
+        // leaves it out — the export cannot be mistaken for progress.
+        // If only the clock would change, nothing is written and the marker
+        // stays put, so an unchanged export leaves the tracked file clean.
         const data = await getProjects({ force: true });
-        // Same baseline line the CLI bakes in, taken before the marker moves.
-        const previous = await exportDiff(data.projects);
-        const html = renderProjectsPage(data, previous);
-        await writeFile(PAGE_PATH, html, "utf8");
-        // Writing the page moves the counts of the project it lives in, so the
-        // marker names that project and diffExport leaves it out: the export
-        // cannot be mistaken for progress, and one scan is enough.
-        const marker = await markProjectsExport(data.projects, undefined, PAGE_HOST);
+        const result = await exportProjectsPage(data);
         // The served payload carries the diff, which this export just emptied.
         invalidateProjects();
         sendJson(res, 200, {
-          wrote: path.relative(__dirname, PAGE_PATH),
-          bytes: Buffer.byteLength(html, "utf8"),
-          projects: data.projects.length,
-          host: marker.host,
-          exportedAt: marker.exportedAt,
+          wrote: result.wrote ? path.relative(__dirname, PAGE_PATH) : null,
+          unchanged: !result.wrote,
+          bytes: result.bytes,
+          projects: result.projects,
+          host: result.host,
+          exportedAt: result.exportedAt,
         });
       } catch (err) {
         sendJson(res, 502, { error: String(err.message || err) });

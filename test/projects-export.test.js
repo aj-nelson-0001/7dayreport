@@ -16,7 +16,7 @@ const root = await mkdtemp(path.join(os.tmpdir(), "seven-day-export-"));
 const markerFile = path.join(await mkdtemp(path.join(os.tmpdir(), "seven-day-marker-")), "marker.json");
 process.env.PROJECTS_ROOT = root;
 
-const { getProjects, markProjectsExport, exportDiff, diffExport } = await import("../projects.js");
+const { getProjects, markProjectsExport, exportDiff, diffExport, diffSnapshot, newestSnapshot } = await import("../projects.js");
 
 /** A project row shaped like a scan result (only the compared fields matter). */
 const row = (name, { files = 1, activityDate = "2026-11-01", kind = "git", commits = 1, branch = "main", dirty = 0 } = {}) => ({
@@ -139,14 +139,115 @@ test("the exported page records what moved since the previous export", async () 
     changed: [{ name: "other", fields: ["commits 1→2", "uncommitted 0→1"] }],
   };
 
-  const page = renderProjectsPage(data, since);
+  const page = renderProjectsPage(data, { since });
   assert.match(page, /SINCE THE 2026-11-06 00:54 EXPORT: other \(commits 1→2, uncommitted 0→1\) · fresh new · 1 gone/);
 
-  const clean = renderProjectsPage(data, { ...since, added: [], removed: [], changed: [] });
+  const clean = renderProjectsPage(data, { since: { ...since, added: [], removed: [], changed: [] } });
   assert.match(clean, /SINCE THE 2026-11-06 00:54 EXPORT: NOTHING MOVED/);
 
   // The first export has no baseline to report, so it says nothing at all.
-  assert.ok(!renderProjectsPage(data, null).includes("SINCE THE"));
+  assert.ok(!renderProjectsPage(data).includes("SINCE THE"));
+});
+
+test("the exported page also records the newest snapshot baseline", async () => {
+  const { renderProjectsPage } = await import("../export-projects.js");
+  const data = {
+    counts: { total: 1, active7d: 1, withDocs: 0, git: 1, archived: 0 },
+    projects: [
+      {
+        name: "outer",
+        description: "wrapper",
+        status: "active",
+        kind: "git",
+        activityDate: "2026-11-01",
+        docs: [],
+        git: { branch: "main", commits: 3, dirty: 0 },
+        nestedRepos: [],
+      },
+    ],
+  };
+  const snapshot = {
+    day: "2026-11-04",
+    added: ["fresh"],
+    removed: [],
+    changed: [{ name: "outer", fields: ["commits 1→3"] }],
+  };
+
+  assert.match(
+    renderProjectsPage(data, { snapshot }),
+    /SINCE THE 2026-11-04 SNAPSHOT: outer \(commits 1→3\) · fresh new/,
+  );
+  assert.match(
+    renderProjectsPage(data, { snapshot: { day: "2026-11-04", added: [], removed: [], changed: [] } }),
+    /SINCE THE 2026-11-04 SNAPSHOT: NOTHING MOVED/,
+  );
+  // No snapshot captured yet: no line, not a claim of "nothing moved".
+  assert.ok(!renderProjectsPage(data).includes("SNAPSHOT"));
+
+  // Both baselines can appear at once, export first.
+  const both = renderProjectsPage(data, {
+    since: { exportedAt: "2026-11-05T09:00:00.000Z", added: [], removed: [], changed: [] },
+    snapshot,
+  });
+  assert.ok(both.indexOf("EXPORT:") < both.indexOf("SNAPSHOT:"));
+});
+
+test("diffSnapshot compares a scan against a daily snapshot row", () => {
+  const scan = [
+    { ...row("alpha", { commits: 4, files: 3 }), status: "active", docs: [{ done: 2, open: 1 }] },
+    { ...row("fresh"), status: "active", docs: [] },
+  ];
+  const snapshot = {
+    day: "2026-11-04",
+    projects: [
+      { name: "alpha", status: "active", commits: 1, files: 2, done: 1, open: 1 },
+      { name: "gone", status: "active", commits: 0, files: 1, done: 0, open: 0 },
+    ],
+  };
+
+  assert.equal(diffSnapshot(scan, null), null);
+  assert.equal(diffSnapshot(scan, { day: "2026-11-04" }), null);
+
+  const diff = diffSnapshot(scan, snapshot);
+  assert.equal(diff.day, "2026-11-04");
+  assert.deepEqual(diff.added, ["fresh"]);
+  assert.deepEqual(diff.removed, ["gone"]);
+  assert.deepEqual(
+    diff.changed,
+    [{ name: "alpha", fields: ["commits 1→4", "files 2→3", "done 1→2"] }],
+  );
+
+  // Newest day wins regardless of insertion order.
+  const history = new Map([
+    ["2026-11-01", { day: "2026-11-01" }],
+    ["2026-11-05", { day: "2026-11-05" }],
+    ["2026-11-03", { day: "2026-11-03" }],
+  ]);
+  assert.equal(newestSnapshot(history).day, "2026-11-05");
+  assert.equal(newestSnapshot(new Map()), null);
+});
+
+test("a page differing only by its clock counts as unchanged", async () => {
+  const { renderProjectsPage, samePage } = await import("../export-projects.js");
+  const page = renderProjectsPage({
+    counts: { total: 1, active7d: 1, withDocs: 0, git: 1, archived: 0 },
+    projects: [
+      {
+        name: "outer",
+        description: "wrapper",
+        status: "active",
+        kind: "git",
+        activityDate: "2026-11-01",
+        docs: [],
+        git: { branch: "main", commits: 1, dirty: 0 },
+        nestedRepos: [],
+      },
+    ],
+  });
+  const later = page.replace(/GENERATED<br><strong>[^<]*<\/strong>/, "GENERATED<br><strong>2030-01-01 00:00</strong>");
+  assert.ok(samePage(page, later));
+  assert.ok(!samePage(page, page.replace("1 GIT REPOS", "2 GIT REPOS")));
+  assert.ok(!samePage(null, page));
 });
 
 test("diffExport treats a missing or malformed marker as unknown, not unchanged", () => {

@@ -112,6 +112,48 @@ systemctl --user list-timers 7dayreport-log.timer   # shows the next run
 If you switch to the timer, drop the cron line so the two don't double-run
 (harmless, but noisy in `data/cron.log`).
 
+## Projects export (`projects.html`)
+
+`node export-projects.js` renders the current scan as one standalone HTML file
+(`public/projects.html`, served at `/projects.html`). The dashboard's **Export
+page** button runs the same code through `POST /api/projects/export`, so the CLI
+and the route cannot produce different pages.
+
+The page is a single file with no external CSS, scripts, images or fonts — it
+opens straight from disk. It records two baselines as lines under the summary,
+so a printed or archived copy says what it was measured against:
+
+- `SINCE THE <time> EXPORT: …` — what moved since the previous export
+- `SINCE THE <day> SNAPSHOT: …` — what moved since the newest daily snapshot row
+
+Both say `NOTHING MOVED` rather than staying silent, and are omitted entirely
+when there is nothing to compare against (a first export, or no snapshot).
+
+**What counts as a change** (the same fields the dashboard's "changed since
+export" badge uses): files, activity date, commits, branch, and uncommitted
+file count. A project that appears is `new`; one that disappeared is counted as
+`gone`. A missing or malformed marker means *unknown*, not "nothing changed",
+and the page then simply carries no export line.
+
+**The page's own host project is skipped.** Writing and committing the page
+changes that project's files and dirty count — that is the export happening,
+not progress, so the marker names the host and the diff leaves it out.
+
+**Repeat exports are no-ops.** If nothing moved since the last export, the page
+is not rewritten and the marker does not advance. Leaving the baseline alone is
+the point: advancing it on a no-op would make the "since export" line trail one
+export behind forever, and rewriting would dirty a tracked page for nothing.
+
+Overrides (all optional; tests use them):
+
+- `PROJECTS_EXPORT_PAGE` (or `OUT`) — write the page somewhere else
+- `PROJECTS_EXPORT_MARKER` — the baseline file (default `data/projects-export.json`, gitignored)
+- `PROJECTS_ROOT` — the directory scanned (default `~/Projects`)
+- `SEVEN_DAY_PROJECTS_HISTORY_FILE` — snapshots used for the snapshot line
+
+A first export has no baseline, so it prints/writes no export line; the second
+one establishes it.
+
 ## Auth
 
 The logger and server read the same auth token the freebuff CLI stores in the
@@ -134,6 +176,7 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 | `/api/history` | GET | raw history rows (inspection) |
 | `/api/projects` | GET | `{ projects }` — progress across `~/Projects` (git facts + doc summaries, cached ~60s; `?force=1` rescans) |
 | `/api/projects/history` | GET | `{ rows }` — daily projects snapshots (progress over time) |
+| `/api/projects/export` | POST | write `public/projects.html` and mark it as the baseline; `{ wrote, unchanged, bytes, projects, host, exportedAt }` — `wrote: null`/`unchanged: true` when nothing moved |
 | `/projects.html` | GET | static export of the project list (regenerate with `node export-projects.js`) |
 
 ## Files
@@ -144,7 +187,8 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   plus the daily projects snapshot (JSONL, upsert by day)
 - `server.js` — HTTP server + `--print` text mode
 - `export-projects.js` — writes `public/projects.html`, a standalone HTML
-  export of the current project list (same scanner as `/api/projects`)
+  export of the current project list (same scanner as `/api/projects`), with
+  the export/snapshot baseline lines and the no-op rule above
 - `snapshot.js` — daily logger CLI (Freebuff state + projects progress row)
 - `backfill-streak.js` — writes `source: "streak-backfill"` rows for days with
   no snapshot: streak length derived from the newest real snapshot, `session`

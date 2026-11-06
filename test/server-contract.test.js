@@ -166,18 +166,29 @@ test("the CLI and the export route emit the same page", async () => {
     execFileSync("git", ["init", "-q"], { cwd: path.join(alpha, "inner") });
 
     const cliPage = path.join(state, "cli.html");
-    execFileSync(process.execPath, ["export-projects.js"], {
-      cwd: REPO,
-      env: {
-        ...process.env,
-        PROJECTS_ROOT: root,
-        PROJECTS_EXPORT_PAGE: cliPage,
-        PROJECTS_EXPORT_MARKER: path.join(state, "cli-marker.json"),
-      },
-      stdio: "pipe",
-    });
+    const cliEnv = {
+      ...process.env,
+      PROJECTS_ROOT: root,
+      PROJECTS_EXPORT_PAGE: cliPage,
+      PROJECTS_EXPORT_MARKER: path.join(state, "cli-marker.json"),
+      // No daily snapshot file, so the page has a fixed set of baselines.
+      SEVEN_DAY_PROJECTS_HISTORY_FILE: path.join(state, "no-such-history.jsonl"),
+    };
+    const cli = (encoding) =>
+      execFileSync(process.execPath, ["export-projects.js"], {
+        cwd: REPO,
+        env: cliEnv,
+        stdio: "pipe",
+        ...(encoding ? { encoding } : {}),
+      });
+    cli();
     const fromCli = await readFile(cliPage, "utf8");
     assert.match(fromCli, /nested repo inner/);
+
+    // A second CLI run with nothing changed must leave the page untouched.
+    const rerun = cli("utf8");
+    assert.match(rerun, /already says everything/);
+    assert.equal(await readFile(cliPage, "utf8"), fromCli);
 
     const routePage = path.join(state, "route.html");
     const routeMarker = path.join(state, "route-marker.json");
@@ -190,6 +201,7 @@ test("the CLI and the export route emit the same page", async () => {
         PROJECTS_ROOT: root,
         PROJECTS_EXPORT_PAGE: routePage,
         PROJECTS_EXPORT_MARKER: routeMarker,
+        SEVEN_DAY_PROJECTS_HISTORY_FILE: path.join(state, "no-such-history.jsonl"),
         REPORT_CACHE_MS: "30000",
       },
       stdio: "ignore",
@@ -249,6 +261,7 @@ test("export route writes the page and leaves the diff empty", async () => {
         PROJECTS_ROOT: root,
         PROJECTS_EXPORT_PAGE: page,
         PROJECTS_EXPORT_MARKER: marker,
+        SEVEN_DAY_PROJECTS_HISTORY_FILE: path.join(state, "no-such-history.jsonl"),
         REPORT_CACHE_MS: "30000",
       },
       stdio: "ignore",
@@ -265,6 +278,16 @@ test("export route writes the page and leaves the diff empty", async () => {
     assert.equal(body.bytes, Buffer.byteLength(html), "reported size is the file on disk");
     assert.match(html, /alpha/);
     assert.equal(JSON.parse(await readFile(marker, "utf8")).host, "alpha");
+
+    // Exporting again with nothing to report must not rewrite the page or move
+    // the baseline: a tracked projects.html is not dirtied by a repeat export.
+    const marked = await readFile(marker, "utf8");
+    const again = await (await fetch(`http://127.0.0.1:${port}/api/projects/export`, { method: "POST" })).json();
+    assert.equal(again.unchanged, true);
+    assert.equal(again.wrote, null);
+    assert.equal(again.exportedAt, body.exportedAt);
+    assert.equal(await readFile(page, "utf8"), html, "page bytes unchanged");
+    assert.equal(await readFile(marker, "utf8"), marked, "baseline unchanged");
 
     // The page is now untracked inside alpha, and alpha is the page's host:
     // the very next load must still say nothing moved.

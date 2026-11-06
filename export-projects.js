@@ -13,11 +13,11 @@
  * Zero npm dependencies.
  */
 
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { exportDiff, exportHostFor, getProjects, markProjectsExport } from "./projects.js";
+import { exportDiff, exportHostFor, getProjects, markProjectsExport, snapshotDiff } from "./projects.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -37,23 +37,34 @@ const esc = (s) =>
 
 const stamp = (iso) => String(iso).slice(0, 16).replace("T", " ");
 
+const CAP = 5;
+
 /**
- * One line saying what moved since the previous export, so a printed copy of
- * the page carries its own baseline. Empty when no previous export exists.
+ * One "SINCE THE <when> <kind>: …" line, so a printed copy of the page
+ * carries its own baselines. Shared by the export and snapshot lines so the
+ * two read the same way.
  */
-function sinceNote(since) {
-  if (!since?.exportedAt) return "";
-  const at = esc(stamp(since.exportedAt));
-  const moved = [
-    ...since.changed.map((c) => `${c.name} (${c.fields.join(", ")})`),
-    ...since.added.map((n) => `${n} new`),
+function movementLine(kind, when, moved) {
+  const shown = [
+    ...moved.changed.map((c) => `${c.name} (${c.fields.join(", ")})`),
+    ...moved.added.map((n) => `${n} new`),
   ];
-  const gone = since.removed.length;
-  if (!moved.length && !gone) return `<div class="since">SINCE THE ${at} EXPORT: NOTHING MOVED</div>`;
-  const shown = moved.slice(0, 5).join(" · ");
-  const more = moved.length > 5 ? ` +${moved.length - 5} more` : "";
+  const gone = moved.removed.length;
+  if (!shown.length && !gone) return `<div class="since">SINCE THE ${esc(when)} ${kind}: NOTHING MOVED</div>`;
+  const head = shown.slice(0, CAP).join(" · ");
+  const more = shown.length > CAP ? ` +${shown.length - CAP} more` : "";
   const goneNote = gone ? ` · ${gone} gone` : "";
-  return `<div class="since">SINCE THE ${at} EXPORT: ${esc(shown)}${esc(more)}${esc(goneNote)}</div>`;
+  return `<div class="since">SINCE THE ${esc(when)} ${kind}: ${esc(head)}${esc(more)}${esc(goneNote)}</div>`;
+}
+
+/** What moved since the previous export. Empty when there was no export yet. */
+function sinceNote(since) {
+  return since?.exportedAt ? movementLine("EXPORT", stamp(since.exportedAt), since) : "";
+}
+
+/** What moved since the newest daily snapshot. Empty when none was captured. */
+function snapshotNote(snapshot) {
+  return snapshot?.day ? movementLine("SNAPSHOT", snapshot.day, snapshot) : "";
 }
 
 const GROUPS = [
@@ -67,8 +78,8 @@ const GROUPS = [
  * Render the standalone projects page for one scan. Pure: no I/O, so the
  * server can write the same page the CLI writes (POST /api/projects/export).
  */
-export function renderProjectsPage(data, since = null) {
-  const sinceLine = sinceNote(since);
+export function renderProjectsPage(data, { since = null, snapshot = null } = {}) {
+  const baselines = [sinceNote(since), snapshotNote(snapshot)].filter(Boolean).join("\n  ");
   const groups = GROUPS.map(([key, label, note, cls]) => ({
     key,
     label,
@@ -232,7 +243,7 @@ export function renderProjectsPage(data, since = null) {
       <span class="tag">${c.git} GIT REPOS</span>
       <span class="tag">${c.archived} ARCHIVED</span>
     </div>
-  ${sinceLine}
+  ${baselines}
   ${rows}
     <footer class="footer">
       <span>Black / amber edition · matches AI_Dashboard palette</span>
@@ -245,16 +256,77 @@ export function renderProjectsPage(data, since = null) {
 `;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const data = await getProjects({ force: true });
-  // What the page should say about the export before this one.
-  const previous = await exportDiff(data.projects);
-  const html = renderProjectsPage(data, previous);
-  await writeFile(PAGE_PATH, html, "utf8");
-  console.log(`wrote ${PAGE_PATH} (${Buffer.byteLength(html, "utf8")} bytes, ${data.projects.length} projects)`);
+const CLOCK = /GENERATED<br><strong>[^<]*<\/strong>/;
+const EXPORT_LINE = /<div class="since">SINCE THE [^<]*?EXPORT:[^<]*<\/div>/;
 
+/**
+ * Two pages that say the same thing: equal once the GENERATED clock — and,
+ * unless `withSince` is asked for, the "since export" line — is ignored. The
+ * baseline line only records which export preceded a write, so on its own it
+ * is not worth dirtying a tracked file for.
+ */
+export function samePage(a, b, { withSince = true } = {}) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const norm = (html) => (withSince ? html : html.replace(EXPORT_LINE, "")).replace(CLOCK, "");
+  return norm(a) === norm(b);
+}
+
+/**
+ * Render and write the page, then mark it as the baseline — unless what it
+ * would say is already on disk. Shared by the CLI and POST /api/projects/export
+ * so both paths behave identically, including the no-op case.
+ *
+ * A skipped export leaves the marker alone: the page keeps its timestamp and
+ * the next "since export" still refers to the last real write.
+ */
+export async function exportProjectsPage(data) {
+  // Both baselines are taken before the marker moves.
+  const since = await exportDiff(data.projects);
+  const snapshot = await snapshotDiff(data.projects);
+  const existing = await readFile(PAGE_PATH, "utf8").catch(() => null);
+
+  const html = renderProjectsPage(data, { since, snapshot });
+  const result = (wrote, host, exportedAt, bytes = existing, marked = true) => ({
+    wrote,
+    marked,
+    bytes: Buffer.byteLength(bytes, "utf8"),
+    projects: data.projects.length,
+    host,
+    exportedAt,
+  });
+
+  // Nothing to report since the last export. The baseline must not move — that
+  // would make "since export" trail one export behind forever — so only a real
+  // content change (a new snapshot line, or a page from an older build) is
+  // written, and the marker stays where it is.
+  const quiet = !!since && !since.added.length && !since.changed.length && !since.removed.length;
+  if (existing && quiet) {
+    if (samePage(existing, html, { withSince: false })) return result(false, PAGE_HOST, since.exportedAt);
+    await writeFile(PAGE_PATH, html, "utf8");
+    return result(true, PAGE_HOST, since.exportedAt, html, false);
+  }
+
+  if (samePage(existing, html)) return result(false, PAGE_HOST, since?.exportedAt ?? null, existing, false);
+
+  await writeFile(PAGE_PATH, html, "utf8");
   // Remember what this page captured, so the dashboard can list what moved since.
   const marker = await markProjectsExport(data.projects, undefined, PAGE_HOST);
+  return result(true, marker.host, marker.exportedAt, html);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const data = await getProjects({ force: true });
+  const result = await exportProjectsPage(data);
   const where = process.env.PROJECTS_EXPORT_MARKER || "data/projects-export.json";
-  console.log(`marked export at ${marker.exportedAt} (${where}${PAGE_HOST ? `, ${PAGE_HOST} skipped` : ""})`);
+
+  if (!result.wrote) {
+    console.log(
+      `${PAGE_PATH} already says everything (${result.bytes} bytes, ${result.projects} projects) — not rewritten; baseline stays at ${result.exportedAt ?? "none"}`,
+    );
+  } else if (!result.marked) {
+    console.log(`rewrote ${PAGE_PATH} (${result.bytes} bytes, ${result.projects} projects); nothing moved, baseline stays at ${result.exportedAt}`);
+  } else {
+    console.log(`wrote ${PAGE_PATH} (${result.bytes} bytes, ${result.projects} projects)`);
+    console.log(`marked export at ${result.exportedAt} (${where}${PAGE_HOST ? `, ${PAGE_HOST} skipped` : ""})`);
+  }
 }

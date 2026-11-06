@@ -554,7 +554,9 @@ document.getElementById("projExportBtn").addEventListener("click", async () => {
     if (!res.ok || data.error) throw new Error(data.error || res.statusText);
     await loadProjects();
     note.style.display = "";
-    note.textContent = `Wrote ${data.wrote} — ${data.projects} projects, ${fmt(data.bytes)} bytes. "Changed since export" now counts from ${new Date(data.exportedAt).toLocaleTimeString()}.`;
+    note.textContent = data.unchanged
+      ? `Already current — ${data.projects} projects, ${fmt(data.bytes)} bytes. Nothing moved since ${data.exportedAt ? new Date(data.exportedAt).toLocaleTimeString() : "the last export"}, so the page and its baseline were left alone.`
+      : `Wrote ${data.wrote} — ${data.projects} projects, ${fmt(data.bytes)} bytes. "Changed since export" now counts from ${new Date(data.exportedAt).toLocaleTimeString()}.`;
   } catch (err) {
     note.style.display = "";
     note.textContent = `Export failed: ${String(err.message || err)}`;
