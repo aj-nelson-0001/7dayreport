@@ -5,3 +5,7 @@ data/projects-history.jsonl
 data/projects-export.json
 public/projects.json
 public/since-snapshot.html
+# Local environment files (may contain secrets) — never commit
+.env
+.env.*
+!.env.example
