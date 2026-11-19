@@ -47,7 +47,8 @@ node projects-moved.js   # print that movement from the exported projects.json
                           # it isn't running, open the dashboard
 ```
 
-npm shortcuts: `npm start`, `npm run log`, `npm run print`.
+npm shortcuts: `npm start`, `npm run log`, `npm run print`; `npm test` runs
+the wrapper, notifier and export tests with Node's built-in runner.
 
 ## Build real history (the point of the project)
 
@@ -103,11 +104,58 @@ transaction or keyring unlock may be mid-flight);
 - on success clears any stale marker and `exec`s `snapshot.js --quiet`;
 - on failure classifies the error (missing shared library, missing binary,
   anything else), writes a one-line marker to `data/logger-last-failure.txt`
-  (`ISO-timestamp<TAB>message`) and exits 1.
+  (`ISO-timestamp<TAB>message`), appends the same line to
+  `data/logger-failures.tsv`, and exits 1.
 
 `node snapshot.js --health` reads that marker and reports a failure newer than
 the last successful snapshot, so a broken Node shows up as a red line in the
 dashboard's `/info` output rather than an empty history.
+
+`data/logger-failures.tsv` is the short incident history, newest last: one
+`ISO-timestamp<TAB>message` line per failed run, capped to the last 20 lines
+(`SEVEN_DAY_FAILURE_HISTORY_LIMIT`). A successful run never deletes it — that
+is what lets the dashboard show past incidents after the logger recovers.
+
+### Desktop notification on failure
+
+A systemd `OnFailure=` hook raises a desktop notification whenever a run exits
+non-zero. Create the notifier service —
+`~/.config/systemd/user/7dayreport-log-failure.service`:
+
+```ini
+[Unit]
+Description=Freebuff logger failure notification
+
+[Service]
+Type=oneshot
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStart=/home/andy/Projects/7dayreport/notify-failure.sh
+```
+
+and add the hook without editing the logger unit —
+`~/.config/systemd/user/7dayreport-log.service.d/onfailure.conf`:
+
+```ini
+[Unit]
+OnFailure=7dayreport-log-failure.service
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user show 7dayreport-log.service -p OnFailure   # confirms the hook
+```
+
+`notify-failure.sh` reads the message from `data/logger-last-failure.txt` (the
+line's text after the timestamp) and sends it with `notify-send -u critical`.
+If `notify-send` is missing or fails it prints the message to stderr, which
+lands in the journal (`journalctl --user -u 7dayreport-log-failure`). It
+always exits 0 so the notifier cannot itself fail and loop; point
+`SEVEN_DAY_NOTIFY_BIN` at another command to override `notify-send` (it is
+called as `<cmd> -u critical -a freebuff <message>`).
+
+`test/notify-failure.test.js` pins the message pass-through (including tabs),
+the journal fallback when the notifier cannot run, and the generic text used
+when the marker is missing.
 
 If you use the cron line above, point it at `logger-run.sh` too (and drop the
 `/usr/bin/node` prefix): the wrapper needs no arguments.
@@ -219,6 +267,10 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   `/usr/bin/node`)
 - `SEVEN_DAY_PREFLIGHT_ATTEMPTS` / `SEVEN_DAY_PREFLIGHT_DELAY_SECONDS` —
   wrapper retry count and gap (defaults 3 and 2)
+- `SEVEN_DAY_FAILURE_HISTORY_LIMIT` — lines kept in
+  `data/logger-failures.tsv` (default 20)
+- `SEVEN_DAY_NOTIFY_BIN` — command `notify-failure.sh` uses to notify
+  (default `notify-send`)
 - `PORT` / `HOST` — server bind (default `127.0.0.1:4177`)
 
 ## Routes
@@ -252,7 +304,11 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   `--health` / `--health --json` checks node, auth/API, history freshness and
   the last preflight failure
 - `logger-run.sh` — preflight + run wrapper for cron/systemd (see above);
-  writes `data/logger-last-failure.txt` when Node cannot start
+  writes `data/logger-last-failure.txt` and appends
+  `data/logger-failures.tsv` when Node cannot start
+- `notify-failure.sh` — `OnFailure=` notifier: reads the marker and raises a
+  desktop notification (falls back to stderr/journal); covered by
+  `test/notify-failure.test.js`
 - `backfill-streak.js` — writes `source: "streak-backfill"` rows for days with
   no snapshot: streak length derived from the newest real snapshot, `session`
   left null so the day never counts as having spend data
@@ -264,3 +320,5 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   first log)
 - `data/projects-history.jsonl` — daily projects snapshots (gitignored,
   created at first log)
+- `data/logger-last-failure.txt` — latest preflight failure marker (gitignored)
+- `data/logger-failures.tsv` — capped history of preflight failures (gitignored)

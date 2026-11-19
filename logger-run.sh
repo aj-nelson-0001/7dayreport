@@ -17,6 +17,10 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NODE="${SEVEN_DAY_NODE:-/usr/bin/node}"
 SNAPSHOT="$DIR/snapshot.js"
 FAILURE_FILE="$DIR/data/logger-last-failure.txt"
+# Append-only record so the dashboard can show incidents after a later run
+# has cleared the current marker above. Capped to keep the file small.
+HISTORY_FILE="$DIR/data/logger-failures.tsv"
+HISTORY_LIMIT="${SEVEN_DAY_FAILURE_HISTORY_LIMIT:-20}"
 ATTEMPTS="${SEVEN_DAY_PREFLIGHT_ATTEMPTS:-3}"
 DELAY="${SEVEN_DAY_PREFLIGHT_DELAY_SECONDS:-2}"
 
@@ -51,7 +55,10 @@ case "$err" in
     ;;
 esac
 
-printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$hint" >"$FAILURE_FILE"
+at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '%s\t%s\n' "$at" "$hint" >"$FAILURE_FILE"
+printf '%s\t%s\n' "$at" "$hint" >>"$HISTORY_FILE"
+tail -n "$HISTORY_LIMIT" "$HISTORY_FILE" >"$HISTORY_FILE.tmp" && mv "$HISTORY_FILE.tmp" "$HISTORY_FILE"
 echo "7dayreport logger: $hint" >&2
 echo "7dayreport logger: recorded $FAILURE_FILE; \`node snapshot.js --health\` will report it" >&2
 exit 1
