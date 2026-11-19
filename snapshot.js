@@ -4,16 +4,171 @@
  *
  *   node snapshot.js           # capture now, upsert today's row, print summary
  *   node snapshot.js --quiet   # capture, print nothing on success
+ *   node snapshot.js --health  # check keychain/API/history freshness (exit 1 if broken)
  *
  * Run this once a day (cron/systemd timer — see README) and the report's
  * per-day spend numbers fill in as real history accumulates. Safe to run
  * multiple times per day: it upserts by calendar day, keeping one row per day.
+ *
+ * `--health` cannot see one failure mode: Node failing to start at all (e.g.
+ * a package upgrade breaking a shared library). logger-run.sh runs before
+ * Node and records that case in data/logger-last-failure.txt, which --health
+ * reports here.
  */
 
-import { captureSnapshot, loadHistory, totalBalance, REPORT_DAYS } from "./freebuff.js";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+
+import {
+  captureSnapshot,
+  loadHistory,
+  totalBalance,
+  formatDuration,
+  REPORT_DAYS,
+  HISTORY_FILE,
+  fetchLive,
+  dayKey,
+  windowDays,
+} from "./freebuff.js";
 import { captureProjectsSnapshot, loadProjectsHistory } from "./projects.js";
 
-const quiet = process.argv.includes("--quiet");
+const args = process.argv.slice(2);
+const quiet = args.includes("--quiet");
+const health = args.includes("--health");
+const json = args.includes("--json");
+
+const FAILURE_FILE = path.join(path.dirname(HISTORY_FILE), "logger-last-failure.txt");
+
+/**
+ * Read the marker logger-run.sh writes when Node itself could not start.
+ * A successful run deletes it; one that predates the newest snapshot is
+ * ignored so a repaired failure cannot keep the health check red.
+ */
+async function readPreflightFailure(lastCapturedAt) {
+  let raw;
+  try {
+    raw = await readFile(FAILURE_FILE, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return { recent: false, at: null, message: null };
+    throw err;
+  }
+  const [at, ...rest] = raw.trim().split("\t");
+  const message = rest.join("\t").trim() || raw.trim();
+  // Compare file times, not the text timestamp: `date -Ins` and other writers
+  // format seconds differently and Date.parse() is not a reliable comparator.
+  const { mtimeMs } = await stat(FAILURE_FILE);
+  const recent = !lastCapturedAt || mtimeMs > Date.parse(lastCapturedAt);
+  return { recent, at: at || null, message };
+}
+
+/** Check that this host can log, and that it actually has been logging. */
+async function checkHealth() {
+  const checkedAt = new Date().toISOString();
+
+  let live = null;
+  let apiError = null;
+  try {
+    live = await fetchLive();
+  } catch (err) {
+    apiError = err.message || String(err);
+  }
+
+  const history = await loadHistory();
+  const captured = [...history.values()]
+    .filter((s) => s.session && s.capturedAt)
+    .sort((a, b) => String(b.capturedAt).localeCompare(String(a.capturedAt)));
+  const last = captured[0] || null;
+
+  const timeZone = live?.streak?.timeZone || last?.timeZone || "UTC";
+  const today = dayKey(new Date(), timeZone);
+  const window = windowDays(today, REPORT_DAYS);
+  const recorded = new Set(captured.map((s) => s.day));
+  const missingDays = window.filter((day) => !recorded.has(day));
+  const todayLogged = recorded.has(today);
+  const ageHours = last ? (Date.now() - Date.parse(last.capturedAt)) / 3600000 : null;
+  // Same thresholds as buildLoggerStatus(): today logged is ok; a snapshot
+  // within 25h means today's run is merely due; anything older is stale.
+  const status = todayLogged ? "ok" : ageHours !== null && ageHours <= 25 ? "due" : "stale";
+
+  const preflight = await readPreflightFailure(last?.capturedAt || null);
+  const ok = !apiError && status !== "stale" && !preflight.recent;
+
+  return {
+    ok,
+    checkedAt,
+    node: process.version,
+    api: {
+      ok: !apiError,
+      error: apiError,
+      streak: live?.streak?.streak ?? null,
+      todayUsed: live?.streak?.todayUsed ?? null,
+      fetchedAt: live?.fetchedAt ?? null,
+    },
+    history: {
+      status,
+      lastDay: last?.day ?? null,
+      lastCapturedAt: last?.capturedAt ?? null,
+      hoursSinceLastLog: ageHours === null ? null : Math.round(ageHours * 10) / 10,
+      today,
+      todayLogged,
+      timeZone,
+      recordedDays: window.length - missingDays.length,
+      expectedDays: window.length,
+      missingDays,
+    },
+    preflight,
+  };
+}
+
+function formatHealth(h) {
+  const mark = (ok) => (ok ? "\u2713" : "\u2717");
+  const g = h.history;
+  const lines = [`Freebuff logger health \u00b7 ${new Date(h.checkedAt).toLocaleString()}`];
+
+  lines.push(`  node            ${h.node} ${mark(true)}`);
+  lines.push(
+    h.api.ok
+      ? `  auth + API      ok \u00b7 streak ${h.api.streak ?? "?"} \u00b7 today used ${h.api.todayUsed === null ? "?" : h.api.todayUsed ? "yes" : "no"} ${mark(true)}`
+      : `  auth + API      ${mark(false)} ${h.api.error}`,
+  );
+
+  const lastText = g.lastCapturedAt
+    ? `${g.lastDay} ${new Date(g.lastCapturedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+    : "never";
+  const state =
+    g.status === "ok"
+      ? `today logged ${mark(true)}`
+      : g.status === "due"
+        ? "today not logged yet (due)"
+        : `stale ${mark(false)}`;
+  lines.push(`  last snapshot   ${lastText} \u00b7 ${state} \u00b7 ${g.recordedDays}/${g.expectedDays} days recorded`);
+  if (g.missingDays.length) lines.push(`  missing days    ${g.missingDays.join(", ")}`);
+
+  if (h.preflight.recent) {
+    lines.push(`  preflight       ${mark(false)} ${h.preflight.message}`);
+    lines.push("                  fix: reinstall nodejs (or point SEVEN_DAY_NODE at a working node), then re-run");
+  } else {
+    lines.push(`  preflight       no node-startup failure recorded ${mark(true)}`);
+  }
+
+  lines.push("");
+  lines.push(`logger health: ${h.ok ? "OK" : "FAIL"}`);
+  if (g.status === "stale") {
+    lines.push("  history is stale \u2014 run `node snapshot.js`, then check `systemctl --user status 7dayreport-log.timer`");
+  }
+  return lines.join("\n");
+}
+
+if (health) {
+  try {
+    const result = await checkHealth();
+    process.stdout.write((json ? JSON.stringify(result, null, 2) : formatHealth(result)) + "\n");
+    process.exit(result.ok ? 0 : 1);
+  } catch (err) {
+    console.error(`health check failed: ${err.message || err}`);
+    process.exit(1);
+  }
+}
 
 try {
   const snap = await captureSnapshot();
@@ -26,15 +181,24 @@ try {
     const balance = totalBalance(snap.session);
     const daily = snap.session?.freebucks?.daily || {};
     const streak = snap.streak || {};
-    console.log(
-      [
-        `Snapshot saved for ${snap.day} (${snap.timeZone})`,
-        `  balance ${balance} (daily ${daily.remaining ?? "?"}/${daily.limit ?? "?"}, wallet ${snap.session?.freebucks?.wallet?.balance ?? "?"})`,
-        `  streak ${streak.streak ?? "?"} days · today used ${streak.todayUsed ? "yes" : "no"} · credited ${streak.todayCredited ? "yes" : "no"}`,
-        `  history now has ${history.size} day${history.size === 1 ? "" : "s"} (${REPORT_DAYS}-day window fills up as days accumulate)`,
-        `  projects ${projSnap.counts.total} total · ${projSnap.counts.active7d} active this week · ${projSnap.counts.withDocs} with docs · ${projHistory.size} snapshot day${projHistory.size === 1 ? "" : "s"}`,
-      ].join("\n"),
-    );
+    const lines = [
+      `Snapshot saved for ${snap.day} (${snap.timeZone})`,
+      `  balance ${balance} (daily ${daily.remaining ?? "?"}/${daily.limit ?? "?"}, wallet ${snap.session?.freebucks?.wallet?.balance ?? "?"})`,
+      `  streak ${streak.streak ?? "?"} days · today used ${streak.todayUsed ? "yes" : "no"} · credited ${streak.todayCredited ? "yes" : "no"}`,
+      `  history now has ${history.size} day${history.size === 1 ? "" : "s"} (${REPORT_DAYS}-day window fills up as days accumulate)`,
+      `  projects ${projSnap.counts.total} total · ${projSnap.counts.active7d} active this week · ${projSnap.counts.withDocs} with docs · ${projHistory.size} snapshot day${projHistory.size === 1 ? "" : "s"}`,
+    ];
+    // Same warning the dashboard and --print show: the run captured no usage
+    // today, so an existing streak will end at the next reset.
+    if (streak.todayUsed === false && (streak.streak ?? 0) > 0) {
+      const resetMs = streak.nextResetAt ? Date.parse(streak.nextResetAt) - Date.now() : null;
+      const left = resetMs === null || Number.isNaN(resetMs) ? null : Math.max(0, resetMs);
+      lines.push(
+        `  ⚠ no usage today — ${left === null ? "streak ends at the next reset" : `use Freebuff within ${formatDuration(left)} to keep the ${streak.streak}-day streak`}` +
+          (streak.nextResetAt ? ` (reset ${new Date(streak.nextResetAt).toLocaleString()})` : ""),
+      );
+    }
+    console.log(lines.join("\n"));
   }
   process.exit(0);
 } catch (err) {

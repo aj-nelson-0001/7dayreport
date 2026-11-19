@@ -54,6 +54,10 @@ function formatText(report) {
   lines.push(
     `Streak        ${c.streak} days  ·  bonus earned in window +${t.streakBonusEarned} (${t.dailyBonus}/day)`,
   );
+  if (report.streakWarning) {
+    const w = report.streakWarning;
+    lines.push(`  ⚠ ${w.message}${w.resetAt ? ` Reset ${new Date(w.resetAt).toLocaleString()} (${w.timeZone}).` : ""}`);
+  }
   if (t.hasRecordedSpend) {
     lines.push(`Spent (recorded days)  ${t.totalSpentRecorded} freebucks`);
   } else {

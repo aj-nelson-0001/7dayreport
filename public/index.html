@@ -139,6 +139,9 @@
           border-radius: 10px; padding: 12px 14px; font-size: 13px; margin-top: 6px; }
   .err { background: rgba(248,81,73,.1); border: 1px solid rgba(248,81,73,.4); color: #ff7b72;
          border-radius: 10px; padding: 12px 14px; font-size: 13px; white-space: pre-wrap; }
+  .warnBanner { background: rgba(248,81,73,.1); border: 1px solid rgba(248,81,73,.45); color: #ff7b72;
+                border-radius: 10px; padding: 12px 14px; font-size: 13.5px; margin-top: 14px; }
+  .warnBanner b { color: #ffb3ad; }
   .muted { color: var(--muted); }
   footer { color: var(--muted); font-size: 12px; margin-top: 24px; }
 </style>
@@ -157,6 +160,8 @@
   </header>
 
   <div id="error"></div>
+
+  <div class="warnBanner" id="streakWarn" style="display:none"></div>
 
   <div class="logger" id="logger" style="display:none"></div>
 
@@ -266,6 +271,20 @@ function render(report, cache) {
     `Window ${report.window[0]} → ${report.window[6]} · ${report.timeZone} · generated ${new Date(report.generatedAt).toLocaleString()}${cachedTxt}`;
 
   renderLogger(report.logger);
+
+  // Streak-at-risk banner: the live streak says no usage has been counted
+  // today, so a positive streak will break at the next reset unless used.
+  const warnEl = document.getElementById("streakWarn");
+  if (report.streakWarning) {
+    const w = report.streakWarning;
+    warnEl.style.display = "";
+    warnEl.innerHTML =
+      `<b>⚠ Streak at risk</b> — ${esc(w.message)}` +
+      (w.resetAt ? ` <span class="muted">Reset ${new Date(w.resetAt).toLocaleString()} (${esc(w.timeZone)}).</span>` : "");
+  } else {
+    warnEl.style.display = "none";
+    warnEl.innerHTML = "";
+  }
 
   // Cards
   const cards = document.getElementById("cards");

@@ -33,6 +33,10 @@ node snapshot.js          # capture today's snapshot into data/history.jsonl
                           # (also records a compact projects row into
                           #  data/projects-history.jsonl)
 node snapshot.js --quiet  # same, silent
+node snapshot.js --health # check logger health (node, auth/API, freshness,
+                          # 7-day coverage, last preflight failure); exit 1 on
+                          # API failure, stale history or a recent ABI failure
+node snapshot.js --health --json  # same checks, machine-readable output
 node backfill-streak.js   # fill days the logger missed with streak-derived rows
                           # (activity + streak only — never spend/balance)
 node export-projects.js  # write public/projects.html — a static snapshot of
@@ -85,7 +89,37 @@ Description=Freebuff 7-day snapshot logger
 [Service]
 Type=oneshot
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
-ExecStart=/usr/bin/node /home/andy/Projects/7dayreport/snapshot.js --quiet
+ExecStart=/home/andy/Projects/7dayreport/logger-run.sh
+```
+
+`ExecStart` points at `logger-run.sh`, not at Node directly. Node can fail to
+start at all — a package upgrade once swapped `libsimdjson.so.36` for `.so.37`
+and left `nodejs` linked against the old soname, so every run died with
+`cannot open shared object file` and a check *inside* `snapshot.js` could never
+report it. The wrapper:
+
+- runs `"$NODE" --version` first, retrying 3× at 2s intervals (a package
+transaction or keyring unlock may be mid-flight);
+- on success clears any stale marker and `exec`s `snapshot.js --quiet`;
+- on failure classifies the error (missing shared library, missing binary,
+  anything else), writes a one-line marker to `data/logger-last-failure.txt`
+  (`ISO-timestamp<TAB>message`) and exits 1.
+
+`node snapshot.js --health` reads that marker and reports a failure newer than
+the last successful snapshot, so a broken Node shows up as a red line in the
+dashboard's `/info` output rather than an empty history.
+
+If you use the cron line above, point it at `logger-run.sh` too (and drop the
+`/usr/bin/node` prefix): the wrapper needs no arguments.
+
+To keep an existing systemd unit without editing it, a drop-in works:
+
+`~/.config/systemd/user/7dayreport-log.service.d/exec.conf`:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/home/andy/Projects/7dayreport/logger-run.sh
 ```
 
 `~/.config/systemd/user/7dayreport-log.timer`:
@@ -181,6 +215,10 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 - `FREEBUFF_API_BASE` — default `https://www.codebuff.com`
 - `SEVEN_DAY_HISTORY_FILE` — override history path
 - `SEVEN_DAY_PROJECTS_HISTORY_FILE` — override projects history path
+- `SEVEN_DAY_NODE` — Node binary the wrapper preflights and runs (default
+  `/usr/bin/node`)
+- `SEVEN_DAY_PREFLIGHT_ATTEMPTS` / `SEVEN_DAY_PREFLIGHT_DELAY_SECONDS` —
+  wrapper retry count and gap (defaults 3 and 2)
 - `PORT` / `HOST` — server bind (default `127.0.0.1:4177`)
 
 ## Routes
@@ -210,7 +248,11 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   writes the movement-only page instead
 - `projects-moved.js` — prints what moved since the newest snapshot from the
   exported `projects.json` (read-only, no scan)
-- `snapshot.js` — daily logger CLI (Freebuff state + projects progress row)
+- `snapshot.js` — daily logger CLI (Freebuff state + projects progress row);
+  `--health` / `--health --json` checks node, auth/API, history freshness and
+  the last preflight failure
+- `logger-run.sh` — preflight + run wrapper for cron/systemd (see above);
+  writes `data/logger-last-failure.txt` when Node cannot start
 - `backfill-streak.js` — writes `source: "streak-backfill"` rows for days with
   no snapshot: streak length derived from the newest real snapshot, `session`
   left null so the day never counts as having spend data

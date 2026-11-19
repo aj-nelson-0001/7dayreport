@@ -27,6 +27,12 @@ const execFileAsync = promisify(execFile);
 export const API_BASE = process.env.FREEBUFF_API_BASE || "https://www.codebuff.com";
 export const FETCH_TIMEOUT_MS = Number(process.env.FREEBUFF_TIMEOUT_MS || 15000);
 const KEYCHAIN_TIMEOUT_MS = 10000;
+// The Secret Service (gnome-keyring/KWallet) is briefly unavailable right
+// after boot and can be busy while it unlocks, which shows up as a failed
+// secret-tool lookup even though the stored token is fine. Retry a few times
+// with a short pause instead of failing the whole run on one race.
+const KEYCHAIN_ATTEMPTS = Number(process.env.FREEBUFF_KEYCHAIN_ATTEMPTS || 4);
+const KEYCHAIN_RETRY_DELAY_MS = Number(process.env.FREEBUFF_KEYCHAIN_RETRY_DELAY_MS || 2000);
 
 const KEYCHAIN_SERVICE = process.env.FREEBUFF_KEYCHAIN_SERVICE || "freebuff-cli";
 const CREDENTIALS_PATH =
@@ -50,14 +56,14 @@ export function forgetToken() {
   tokenCache = null;
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * Read the auth token from the OS keychain (Linux Secret Service via
- * secret-tool). Cached after the first successful read; pass `fresh: true` to
- * bypass the cache.
+ * One secret-tool lookup. execFile's error message is only "Command failed:
+ * …" — the reason (locked keyring, no D-Bus session, Secret Service gone) is
+ * on stderr, so surface it instead of discarding it.
  */
-export async function readToken({ fresh = false } = {}) {
-  if (process.env.FREEBUFF_TOKEN) return process.env.FREEBUFF_TOKEN.trim();
-  if (!fresh && tokenCache) return tokenCache;
+async function keychainLookup() {
   try {
     const { stdout } = await execFileAsync(
       "secret-tool",
@@ -65,14 +71,46 @@ export async function readToken({ fresh = false } = {}) {
       { timeout: KEYCHAIN_TIMEOUT_MS },
     );
     const token = stdout.trim();
-    if (!token) throw new Error("empty token");
-    tokenCache = token;
+    if (!token) throw new Error("secret-tool returned an empty token");
     return token;
   } catch (err) {
-    throw new Error(
-      `Could not read token from keychain (service=${KEYCHAIN_SERVICE}, account=${CREDENTIALS_PATH}): ${err.message}`,
-    );
+    const stderr = typeof err.stderr === "string" ? err.stderr.trim() : "";
+    // execFile often already folds stderr into message; only add it when not.
+    err.keychainMessage = stderr && !String(err.message).includes(stderr) ? `${err.message}: ${stderr}` : err.message;
+    throw err;
   }
+}
+
+/**
+ * Read the auth token from the OS keychain (Linux Secret Service via
+ * secret-tool). Cached after the first successful read; pass `fresh: true` to
+ * bypass the cache. Transient Secret Service failures are retried with a
+ * short pause (FREEBUFF_KEYCHAIN_ATTEMPTS / FREEBUFF_KEYCHAIN_RETRY_DELAY_MS).
+ */
+export async function readToken({ fresh = false } = {}) {
+  if (process.env.FREEBUFF_TOKEN) return process.env.FREEBUFF_TOKEN.trim();
+  if (!fresh && tokenCache) return tokenCache;
+
+  let lastErr = null;
+  for (let attempt = 1; attempt <= KEYCHAIN_ATTEMPTS; attempt++) {
+    try {
+      const token = await keychainLookup();
+      tokenCache = token;
+      return token;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < KEYCHAIN_ATTEMPTS) {
+        console.error(
+          `keychain lookup failed (attempt ${attempt}/${KEYCHAIN_ATTEMPTS}), retrying in ${KEYCHAIN_RETRY_DELAY_MS}ms: ${err.keychainMessage || err.message}`,
+        );
+        await sleep(KEYCHAIN_RETRY_DELAY_MS);
+      }
+    }
+  }
+  throw new Error(
+    `Could not read token from keychain after ${KEYCHAIN_ATTEMPTS} attempt${KEYCHAIN_ATTEMPTS === 1 ? "" : "s"} ` +
+      `(service=${KEYCHAIN_SERVICE}, account=${CREDENTIALS_PATH}): ${lastErr?.keychainMessage || lastErr?.message}`,
+  );
 }
 
 // ---------- API ----------
@@ -122,6 +160,17 @@ export async function fetchLive(token = null) {
     forgetToken();
     return fetchPair(await readToken({ fresh: true }));
   }
+}
+
+/** Compact "2d 4h" / "3h 12m" / "45m" duration for warnings and logs. */
+export function formatDuration(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "now";
+  const minutes = Math.floor(ms / 60000);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  if (days > 0) return `${days}d ${hours % 24}h`;
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  return `${minutes}m`;
 }
 
 // ---------- day/date helpers ----------
@@ -315,6 +364,25 @@ export function buildReport(historyMap, live) {
   const recordedSpend = days.filter((d) => d.recorded && typeof d.spent === "number");
   const totalSpentRecorded = recordedSpend.reduce((acc, d) => acc + (d.spent || 0), 0);
 
+  // Streak-at-risk warning: the API says no usage has been counted today yet.
+  // Only a live streak above zero can be broken, so anything else is quiet.
+  const nextResetAt = typeof streak.nextResetAt === "string" ? streak.nextResetAt : null;
+  const resetMs = nextResetAt ? Date.parse(nextResetAt) - Date.now() : null;
+  const resetInMs = resetMs === null || Number.isNaN(resetMs) ? null : Math.max(0, resetMs);
+  const streakWarning =
+    streak.todayUsed === false && streakLen > 0
+      ? {
+          streak: streakLen,
+          resetAt: nextResetAt,
+          resetInMs,
+          timeZone: tz,
+          message:
+            resetInMs === null
+              ? `No Freebuff usage recorded today — your ${streakLen}-day streak ends at the next reset.`
+              : `No Freebuff usage recorded today — use it within ${formatDuration(resetInMs)} or your ${streakLen}-day streak ends at reset.`,
+        }
+      : null;
+
   // Newest snapshot (prefer today's, else latest real snapshot) → current position.
   const newest = (historyMap.get(today)?.session ? historyMap.get(today) : latestSnapshot(historyMap)) || null;
   const curSession = newest?.session || live.session || null;
@@ -350,6 +418,8 @@ export function buildReport(historyMap, live) {
       prices: curSession?.freebucks?.prices || {},
       priceNotices: curSession?.freebucks?.priceNotices || {},
     },
+    // Live "streak ends at reset" warning (null when today is already used).
+    streakWarning,
     // Logger health, derived from local history only (cron or systemd alike).
     logger: buildLoggerStatus(historyMap, days),
     source: {
