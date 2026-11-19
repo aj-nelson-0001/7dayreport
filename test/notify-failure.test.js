@@ -21,9 +21,9 @@ const SOURCE = new URL("../notify-failure.sh", import.meta.url).pathname;
 const TITLE = "Freebuff 7-day logger failed";
 
 /** Run the copy with a controlled environment; never throws on a non-zero exit. */
-function run(script, env) {
+function run(script, env, args = []) {
   return new Promise((resolve, reject) => {
-    const child = spawn(script, [], {
+    const child = spawn(script, args, {
       env: { ...process.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -89,6 +89,35 @@ test("a notifier that cannot run falls back to stderr and still exits 0", async 
   assert.equal(code, 0, "the OnFailure service must not fail-loop");
   assert.match(stderr, new RegExp(TITLE));
   assert.match(stderr, /a missing shared library/, "the reason reaches the journal");
+});
+
+test("--print shows the exact notification text without sending it", async (t) => {
+  const f = await fixture(t);
+  const { file, args } = await stubNotifier(f.dir);
+  await writeMarker(f.marker, "2026-11-19T21:15:03Z\tNode cannot start: preview me\n");
+
+  const printed = await run(
+    f.script,
+    { SEVEN_DAY_NOTIFY_BIN: file, ARGS_FILE: args },
+    ["--print"],
+  );
+
+  assert.equal(printed.code, 0);
+  assert.equal(printed.stdout, `${TITLE}: Node cannot start: preview me\n`);
+  assert.equal(printed.stderr, "");
+  await assert.rejects(readFile(args, "utf8"), "the notifier must not be invoked");
+
+  // Preview also works where no notifier exists at all, and still explains
+  // what to look at when the marker is gone.
+  await rm(f.marker);
+  const missing = await run(
+    f.script,
+    { SEVEN_DAY_NOTIFY_BIN: path.join(f.dir, "no-such-notifier") },
+    ["--print"],
+  );
+
+  assert.equal(missing.code, 0);
+  assert.match(missing.stdout, /journalctl --user -u 7dayreport-log\.service/);
 });
 
 test("a missing marker still identifies the run to investigate", async (t) => {

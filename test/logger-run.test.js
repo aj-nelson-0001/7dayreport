@@ -100,3 +100,55 @@ test("a working node clears a marker left by an earlier broken run", async (t) =
   assert.equal(code, 0);
   await assert.rejects(access(f.marker, fsConstants.F_OK), { code: "ENOENT" }, "marker must be removed");
 });
+
+test("recovery clears the marker but keeps the day-deduped history", async (t) => {
+  const f = await fixture(t);
+  const node = await stubNode(f.dir, brokenNode);
+  const history = path.join(f.dir, "data", "logger-failures.tsv");
+  await mkdir(path.dirname(history), { recursive: true });
+  await writeFile(history, "2020-01-01T09:15:00Z\tan old incident\n");
+
+  const broken = await run(f.script, { SEVEN_DAY_NODE: node });
+  assert.equal(broken.code, 1);
+  const before = await readFile(history, "utf8");
+  assert.equal(before.trim().split("\n").length, 2, "the broken run appends today's incident");
+  await readFile(f.marker, "utf8"); // the marker exists while the failure is current
+
+  // Repair node in place: the same wrapper must now succeed.
+  await writeFile(node, "#!/bin/sh\nexit 0\n");
+  await chmod(node, 0o755);
+  const recovered = await run(f.script, { SEVEN_DAY_NODE: node });
+
+  assert.equal(recovered.code, 0, "a repaired node runs the logger");
+  await assert.rejects(access(f.marker, fsConstants.F_OK), { code: "ENOENT" }, "the marker is cleared");
+  const after = await readFile(history, "utf8");
+  assert.equal(after, before, "the incident history is untouched by a successful run");
+  assert.equal(new Set(after.trim().split("\n").map((line) => line.slice(0, 10))).size, 2, "still one line per day");
+});
+
+test("the failure history keeps one line per UTC day", async (t) => {
+  const f = await fixture(t);
+  const node = await stubNode(f.dir, brokenNode);
+  const history = path.join(f.dir, "data", "logger-failures.tsv");
+  await mkdir(path.dirname(history), { recursive: true });
+  await writeFile(
+    history,
+    [
+      "2020-01-01T09:15:00Z\tan old incident",
+      "2020-01-02T09:15:00Z\tfirst retry",
+      "2020-01-02T21:15:00Z\tlatest retry",
+    ].join("\n") + "\n",
+  );
+
+  const { code } = await run(f.script, { SEVEN_DAY_NODE: node });
+  assert.equal(code, 1);
+
+  const body = (await readFile(history, "utf8")).trim();
+  const lines = body.split("\n");
+  const days = lines.map((line) => line.slice(0, 10));
+  assert.equal(new Set(days).size, days.length, "a day never appears twice");
+  assert.equal(lines.length, 3, "two older days plus today, with the retry collapsed");
+  assert.match(body, /an old incident/);
+  assert.match(body, /latest retry/, "the day's last message survives");
+  assert.doesNotMatch(body, /first retry/, "the earlier retry on the same day is dropped");
+});

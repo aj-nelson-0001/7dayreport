@@ -58,7 +58,12 @@ esac
 at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '%s\t%s\n' "$at" "$hint" >"$FAILURE_FILE"
 printf '%s\t%s\n' "$at" "$hint" >>"$HISTORY_FILE"
-tail -n "$HISTORY_LIMIT" "$HISTORY_FILE" >"$HISTORY_FILE.tmp" && mv "$HISTORY_FILE.tmp" "$HISTORY_FILE"
+# One line per UTC day, keeping that day's last message: the timer's retries on
+# a broken day would otherwise fill the file and hide the days before it.
+awk -F '\t' '{ line[NR] = $0; day[NR] = substr($1, 1, 10) }
+  END { for (i = 1; i <= NR; i++) last[day[i]] = i
+        for (i = 1; i <= NR; i++) if (last[day[i]] == i) print line[i] }' \
+  "$HISTORY_FILE" | tail -n "$HISTORY_LIMIT" >"$HISTORY_FILE.tmp" && mv "$HISTORY_FILE.tmp" "$HISTORY_FILE"
 echo "7dayreport logger: $hint" >&2
 echo "7dayreport logger: recorded $FAILURE_FILE; \`node snapshot.js --health\` will report it" >&2
 exit 1

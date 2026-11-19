@@ -112,9 +112,11 @@ the last successful snapshot, so a broken Node shows up as a red line in the
 dashboard's `/info` output rather than an empty history.
 
 `data/logger-failures.tsv` is the short incident history, newest last: one
-`ISO-timestamp<TAB>message` line per failed run, capped to the last 20 lines
-(`SEVEN_DAY_FAILURE_HISTORY_LIMIT`). A successful run never deletes it — that
-is what lets the dashboard show past incidents after the logger recovers.
+`ISO-timestamp<TAB>message` line per UTC day, capped to the last 20 lines
+(`SEVEN_DAY_FAILURE_HISTORY_LIMIT`). When the timer retries on an already
+broken day only that day's last message is kept, so the cap covers 20 days
+rather than a handful of retries. A successful run never deletes it — that is
+what lets the dashboard show past incidents after the logger recovers.
 
 ### Desktop notification on failure
 
@@ -153,9 +155,12 @@ always exits 0 so the notifier cannot itself fail and loop; point
 `SEVEN_DAY_NOTIFY_BIN` at another command to override `notify-send` (it is
 called as `<cmd> -u critical -a freebuff <message>`).
 
+`./notify-failure.sh --print` writes the title and message to stdout without
+touching the notifier, for checking what a failure would say.
+
 `test/notify-failure.test.js` pins the message pass-through (including tabs),
-the journal fallback when the notifier cannot run, and the generic text used
-when the marker is missing.
+the journal fallback when the notifier cannot run, `--print`, and the generic
+text used when the marker is missing.
 
 If you use the cron line above, point it at `logger-run.sh` too (and drop the
 `/usr/bin/node` prefix): the wrapper needs no arguments.
@@ -307,8 +312,8 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   writes `data/logger-last-failure.txt` and appends
   `data/logger-failures.tsv` when Node cannot start
 - `notify-failure.sh` — `OnFailure=` notifier: reads the marker and raises a
-  desktop notification (falls back to stderr/journal); covered by
-  `test/notify-failure.test.js`
+  desktop notification (falls back to stderr/journal); `--print` previews the
+  text; covered by `test/notify-failure.test.js`
 - `backfill-streak.js` — writes `source: "streak-backfill"` rows for days with
   no snapshot: streak length derived from the newest real snapshot, `session`
   left null so the day never counts as having spend data

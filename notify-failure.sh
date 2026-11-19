@@ -8,6 +8,7 @@
 # or the session bus is unreachable it falls back to the journal.
 #
 #   ./notify-failure.sh                       # what the OnFailure unit runs
+#   ./notify-failure.sh --print               # show the text, send nothing
 #   SEVEN_DAY_NOTIFY_BIN=/path/to/notifier ./notify-failure.sh
 #
 set -u
@@ -20,6 +21,11 @@ title="Freebuff 7-day logger failed"
 message="$(cut -f2- "$FAILURE_FILE" 2>/dev/null || true)"
 if [ -z "$message" ]; then
   message="logger exited non-zero without a preflight marker — see: journalctl --user -u 7dayreport-log.service -n 40"
+fi
+
+if [ "${1:-}" = "--print" ]; then
+  printf '%s: %s\n' "$title" "$message"
+  exit 0
 fi
 
 if [ -n "$NOTIFY_BIN" ] && "$NOTIFY_BIN" -u critical -a freebuff "$title" "$message"; then
