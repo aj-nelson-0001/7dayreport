@@ -149,8 +149,13 @@ systemctl --user show 7dayreport-log.service -p OnFailure   # confirms the hook
 
 `notify-failure.sh` reads the message from `data/logger-last-failure.txt` (the
 line's text after the timestamp) and sends it with `notify-send -u critical`.
-If `notify-send` is missing or fails it prints the message to stderr, which
-lands in the journal (`journalctl --user -u 7dayreport-log-failure`). It
+A failure raised by the boot catch-up run can fire before Cinnamon has
+registered its notification daemon (`org.freedesktop.Notifications` is not yet
+activatable), so the send is retried up to 6 times, 2 s apart
+(`SEVEN_DAY_NOTIFY_ATTEMPTS` / `SEVEN_DAY_NOTIFY_DELAY_SECONDS`); a notifier
+that is not installed is not retried. If `notify-send` is missing or still
+fails it prints the message to stderr, which lands in the journal
+(`journalctl --user -u 7dayreport-log-failure`). It
 always exits 0 so the notifier cannot itself fail and loop; point
 `SEVEN_DAY_NOTIFY_BIN` at another command to override `notify-send` (it is
 called as `<cmd> -u critical -a freebuff <message>`).

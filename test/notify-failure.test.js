@@ -77,6 +77,35 @@ test("sends the marker message at critical urgency, keeping tabs", async (t) => 
   assert.equal(argv[5], message, "the whole message after the first tab is passed through");
 });
 
+test("retries while the desktop notifier is still starting at boot", async (t) => {
+  const f = await fixture(t);
+  const { file, args } = await stubNotifier(f.dir);
+  const count = path.join(f.dir, "count");
+  const message = "Node cannot start: a missing shared library";
+  await writeMarker(f.marker, `2026-11-19T21:15:03Z\t${message}\n`);
+  // Fail the first call the way a boot-time D-Bus race does, then succeed.
+  await writeFile(
+    file,
+    `#!/bin/sh\nn=0\n[ -f "$COUNT_FILE" ] && n=$(cat "$COUNT_FILE")\nn=$((n + 1))\necho "$n" > "$COUNT_FILE"\n` +
+      `if [ "$n" -eq 1 ]; then\n  echo "Failed to show notification: ServiceUnknown" >&2\n  exit 1\nfi\n` +
+      `printf '%s\\n' "$@" > "$ARGS_FILE"\n`,
+  );
+  await chmod(file, 0o755);
+
+  const { code, stderr } = await run(f.script, {
+    SEVEN_DAY_NOTIFY_BIN: file,
+    ARGS_FILE: args,
+    COUNT_FILE: count,
+    SEVEN_DAY_NOTIFY_DELAY_SECONDS: "0",
+  });
+
+  assert.equal(code, 0);
+  assert.equal((await readFile(count, "utf8")).trim(), "2", "the send is retried once");
+  assert.equal(stderr, "", "a retried send never reaches the journal fallback");
+  const argv = (await readFile(args, "utf8")).trim().split("\n");
+  assert.equal(argv[5], message, "the retried send carries the same message");
+});
+
 test("a notifier that cannot run falls back to stderr and still exits 0", async (t) => {
   const f = await fixture(t);
   const message = "Node cannot start: a missing shared library";
