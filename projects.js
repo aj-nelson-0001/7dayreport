@@ -417,7 +417,22 @@ async function build() {
     .map((e) => e.name)
     .sort((a, b) => a.localeCompare(b));
 
-  const projects = await pool(names, SCAN_CONCURRENCY, (n) => scanProject(ROOT, n));
+  // `closed/` is a container of retired projects, not a project of its own:
+  // scan its children under a `closed/`-prefixed name so each keeps its own
+  // git, docs and activity facts.
+  const scanNames = [];
+  for (const n of names) {
+    if (n !== "closed") {
+      scanNames.push(n);
+      continue;
+    }
+    const children = await readdir(path.join(ROOT, n), { withFileTypes: true }).catch(() => []);
+    for (const c of children) {
+      if (c.isDirectory() && !c.name.startsWith(".")) scanNames.push(`${n}/${c.name}`);
+    }
+  }
+
+  const projects = await pool(scanNames, SCAN_CONCURRENCY, (n) => scanProject(ROOT, n));
   for (const p of projects) {
     p.daysSinceActivity = daysSince(p.activityDate);
     p.status = statusOf(p);
