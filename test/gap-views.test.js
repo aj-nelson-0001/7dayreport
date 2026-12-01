@@ -118,8 +118,18 @@ test("--health and the page name the same day with the same reason", async () =>
   assert.equal(esc(reported.gapReason), esc(REASON), "the tooltip carries the full reason");
   assert.match(
     html,
-    /gapWhy" title="\$\{esc\(d\.gapReason\)\}"[^>]*>\$\{esc\(shortGap\(d\.gapReason\)\)\}/,
-    "the day cell renders the reason as visible text, not only a tooltip",
+    /gapWhy"[^>]*\btabindex="0"[^>]*title="\$\{esc\(d\.gapReason\)\}"[^>]*aria-label="\$\{esc\(d\.gapReason\)\}"[^>]*>\$\{esc\(shortGap\(d\.gapReason\)\)\}/,
+    "the day cell renders the reason as visible, focusable text with the full reason as its label",
+  );
+  assert.match(
+    html,
+    /\.day \.nums \.gapWhy \{[^}]*cursor: help/,
+    "the truncated cell says it holds more than it shows",
+  );
+  assert.match(
+    html,
+    /\.day \.nums \.gapWhy:focus-visible \{[^}]*outline/,
+    "and a keyboard focus is visible, not only a mouse hover",
   );
 });
 

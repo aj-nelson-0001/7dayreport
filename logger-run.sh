@@ -119,14 +119,18 @@ snapshot_hint() {
   local err="$1" window="${2:-0}"
   # Node prefixes its own summary; the hint already says it failed.
   local detail="${err#snapshot failed: }"
-  # On a give-up the window is spent, so say so: the attempt count alone reads
-  # like an arbitrary cap instead of a deadline the login never met.
-  local spent=""
-  [ "$window" -gt 0 ] 2>/dev/null && spent=" for the whole ${window}s retry window"
   case "$err" in
     *"Could not read token from keychain"* | *"keychain lookup failed"* | \
       *"Cannot autolaunch D-Bus"* | *"org.freedesktop.secrets"*)
-      echo "Snapshot failed: the login keyring was locked or not yet on the session bus${spent} ($detail) — unlock the keyring, then re-run \`node snapshot.js\`"
+      # On a give-up the window is spent, so say so: the attempt count alone reads
+      # like an arbitrary cap instead of a deadline the login never met. The
+      # detail is dropped there (the journal still has the raw output) so the
+      # marker, which becomes the notification body, stays one short sentence.
+      if [ "$window" -gt 0 ] 2>/dev/null; then
+        echo "Snapshot failed: the login keyring was locked (or not yet on the session bus) for the whole ${window}s retry window — unlock it, then re-run \`node snapshot.js\`"
+      else
+        echo "Snapshot failed: the login keyring was locked or not yet on the session bus ($detail) — unlock the keyring, then re-run \`node snapshot.js\`"
+      fi
       ;;
     *401* | *"unauthori"* | *"invalid token"* | *"invalid_client"*)
       echo "Snapshot failed: the Freebuff token was rejected ($detail) — sign in again with the freebuff CLI, then re-run \`node snapshot.js\`"
@@ -189,7 +193,8 @@ while :; do
     # an unexplained hole. A later run that captures the day replaces the row.
     gap_reason="No snapshot: the login keyring was locked, or not yet on the session bus, for the whole ${KEYCHAIN_WINDOW}s retry window, so the run gave up (last error: $err)."
     if gap_out="$("$NODE" "$SNAPSHOT" --missed --reason "$gap_reason" --evidence "journalctl --user -u 7dayreport-log.service" 2>&1)"; then
-      record_failure "$(snapshot_hint "$err" "$KEYCHAIN_WINDOW") — $(one_line "$gap_out"), so the report shows an explained missed day"
+      # `gap_out` already says the day is explained; no second clause for it.
+      record_failure "$(snapshot_hint "$err" "$KEYCHAIN_WINDOW") — $(one_line "$gap_out")"
     fi
     record_failure "$(snapshot_hint "$err" "$KEYCHAIN_WINDOW") — the day could not be written up as a documented gap: $(one_line "$gap_out")"
   fi

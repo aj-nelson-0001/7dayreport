@@ -121,13 +121,15 @@ after 4 attempts` and left only a journal line. The wrapper:
   marker to `data/logger-last-failure.txt` (`ISO-timestamp<TAB>message`),
   appends the same line to `data/logger-failures.tsv`, and exits 1;
 - when the keychain window expires it gives up *and writes the day up*: it runs
-  `snapshot.js --missed --reason …`, so the day becomes a documented gap. The
-  marker names the spent window (`… for the whole 2700s retry window …`) and
-  then ends with `recorded <day> as a documented gap (missed-run)`, so the
-  attempt count reads as a deadline the login never met. The notification says
-  the day is explained rather than reading like an unexplained loss. If that
-  write fails too, the marker says the day could not be written up — it never
-  claims a gap that was not recorded.
+  `snapshot.js --missed --reason …`, so the day becomes a documented gap whose
+  reason carries the last error. The marker — which becomes the notification
+  body — stays one sentence: it names the spent window (`… for the whole 2700s
+  retry window …`) and ends `recorded <day> as a documented gap (missed-run)`
+  (~210 characters, one line). The raw Node output stays in the journal
+  (`journalctl --user -u 7dayreport-log.service`) instead of being pasted into
+  the marker, so the notification is not cut off mid-error. If that write fails
+  too, the marker says the day could not be written up — it never claims a gap
+  that was not recorded.
 
 `node snapshot.js --health` reads that marker and reports a failure newer than
 the last successful snapshot (`last run` for a keychain or API failure,
@@ -360,8 +362,9 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   `snapshot.js --missed` as `source: "missed-run"` with just `day`, `timeZone`,
   `reason` and `evidence` — no `session` and no `streak`, so the gap stays
   visible in the history instead of being invented; the dashboard prints its
-  reason under the day, `--health` lists it as a `documented gap`, and any
-  later successful run replaces the row
+  reason under the day (the tile shows the opening; the whole reason is its
+  tooltip and label, reachable with Tab), `--health` lists it as a
+  `documented gap`, and any later successful run replaces the row
 - `gaps.js` — the one definition of a documented gap (`source: "missed-run"`
   with no session) and of a recorded day; `--health` and the report both ask
   it, so a row cannot be an explained gap in one view and an unexplained hole

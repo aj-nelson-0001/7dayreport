@@ -221,6 +221,42 @@ exit 1
   assert.match(call, /login keyring/, "the reason explains what went wrong");
 });
 
+test("a give-up marker names the spent window and stays short", async (t) => {
+  // The give-up marker is what the OnFailure notifier sends, so it has to read
+  // as one sentence: the window ran out, and the day is explained. The retry log
+  // is dropped from it — the journal has the same lines. A one-second window
+  // keeps this fast; the shipped 2700s is pinned in retry-window.test.js.
+  const f = await fixture(t);
+  const node = await stubNode(
+    f.dir,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v26.13.1; exit 0; fi
+if [ "$2" = "--missed" ]; then echo "recorded 2026-12-01 as a documented gap (missed-run)"; exit 0; fi
+echo "keychain lookup failed (attempt 4/4): secret-tool lookup service freebuff-cli failed" >&2
+echo "snapshot failed: Could not read token from keychain after 4 attempts (service=freebuff-cli)" >&2
+exit 1
+`,
+  );
+
+  const started = Date.now();
+  const { code, stderr } = await run(f.script, {
+    SEVEN_DAY_NODE: node,
+    SEVEN_DAY_KEYCHAIN_RETRY_SECONDS: "1",
+    SEVEN_DAY_SNAPSHOT_DELAY_SECONDS: "1",
+  });
+  const elapsed = Date.now() - started;
+
+  assert.equal(code, 1, "giving up still fails the run");
+  const message = (await readFile(f.marker, "utf8")).trim().split("\t").slice(1).join("\t");
+  assert.match(message, /for the whole 1s retry window/, "the attempt count is a spent deadline");
+  assert.match(message, /recorded 2026-12-01 as a documented gap/, "and names the day it explained");
+  assert.doesNotMatch(message, /Could not read token from keychain/, "the retry log stays in the journal");
+  assert.ok(!message.includes("\n"), "one line, so a notification shows all of it");
+  assert.ok(message.length < 260, `notification body stays short (${message.length} chars)`);
+  assert.match(stderr, /Could not read token from keychain/, "the journal keeps the raw error");
+  assert.ok(elapsed < 6000, `the window is bounded (took ${elapsed}ms)`);
+});
+
 test("a give-up that cannot write the gap says so instead of claiming one", async (t) => {
   const f = await fixture(t);
   const node = await stubNode(
