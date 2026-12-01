@@ -20,6 +20,8 @@ import { promisify } from "node:util";
 import { mkdir, readFile, appendFile, rename } from "node:fs/promises";
 import path from "node:path";
 
+import { documentedGapReason, isRecorded } from "./gaps.js";
+
 const execFileAsync = promisify(execFile);
 
 // ---------- configuration ----------
@@ -330,7 +332,7 @@ export function buildReport(historyMap, live) {
     // A row only carries real spend/balance numbers if it captured a session.
     // Streak-backfilled rows (see backfill-streak.js) have no session, so they
     // prove activity but never count as "recorded".
-    const recorded = !!snap && !!snap.session;
+    const recorded = isRecorded(snap);
 
     return {
       day,
@@ -339,12 +341,10 @@ export function buildReport(historyMap, live) {
       source: snapActive && streakCovered ? "both" : snapActive ? "snapshot" : streakCovered ? "streak" : "none",
       recorded,
       backfilled: !!snap && snap.source === "streak-backfill",
-      // A documented gap (source "missed-run") explains the missing day
-      // instead of inventing numbers: no session, no streak, just the reason.
-      gapReason:
-        snap && snap.source === "missed-run" && typeof snap.reason === "string"
-          ? snap.reason
-          : null,
+      // A documented gap (source "missed-run", no session) explains the missing
+      // day instead of inventing numbers. gaps.js is the one definition, shared
+      // with --health, so neither view can drift from the other.
+      gapReason: documentedGapReason(snap),
       capturedAt: snap?.capturedAt || null,
       streakBonus: active ? dailyBonus : 0,
       // Streak length on that day: from a backfilled row, else derived from the

@@ -344,7 +344,8 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 - `logger-run.sh` — preflight + run wrapper for cron/systemd (see above);
   waits for the login keyring, retries a keychain failure, and writes
   `data/logger-last-failure.txt` plus a `data/logger-failures.tsv` line when a
-  run fails (Node startup or snapshot)
+  run fails (Node startup or snapshot); `test/retry-window.test.js` proves the
+  retry window with a stubbed `secret-tool`, no boot needed
 - `notify-failure.sh` — `OnFailure=` notifier: reads the marker and raises a
   desktop notification (falls back to stderr/journal); `--print` previews the
   text; covered by `test/notify-failure.test.js`
@@ -358,6 +359,10 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   visible in the history instead of being invented; the dashboard prints its
   reason under the day, `--health` lists it as a `documented gap`, and any
   later successful run replaces the row
+- `gaps.js` — the one definition of a documented gap (`source: "missed-run"`
+  with no session) and of a recorded day; `--health` and the report both ask
+  it, so a row cannot be an explained gap in one view and an unexplained hole
+  in the other (`test/gap-views.test.js` pins that)
 - `7dayreport.sh` — one-shot launcher (snapshot → server if needed → open browser)
 - `public/index.html` — dashboard UI (projects panel: filter chips, sort,
   text search, detail modal, snapshot deltas)

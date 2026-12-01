@@ -41,6 +41,7 @@ import {
   windowDays,
 } from "./freebuff.js";
 import { captureProjectsSnapshot, loadProjectsHistory } from "./projects.js";
+import { documentedGaps, isRecorded } from "./gaps.js";
 
 const args = process.argv.slice(2);
 const quiet = args.includes("--quiet");
@@ -103,14 +104,14 @@ async function checkHealth() {
   const timeZone = live?.streak?.timeZone || last?.timeZone || "UTC";
   const today = dayKey(new Date(), timeZone);
   const window = windowDays(today, REPORT_DAYS);
-  const recorded = new Set(captured.map((s) => s.day));
+  const recorded = new Set(
+    [...history.values()].filter((s) => isRecorded(s)).map((s) => s.day),
+  );
   // A documented gap is recorded history explaining a day the logger missed.
   // It stays out of `recorded` (no snapshot means no spend numbers) and out of
   // `missingDays` (nothing is unexplained), and is reported on its own line.
-  const gaps = [...history.values()]
-    .filter((s) => s && s.source === "missed-run" && window.includes(s.day) && !recorded.has(s.day))
-    .map((s) => ({ day: s.day, reason: typeof s.reason === "string" ? s.reason : null }))
-    .sort((a, b) => a.day.localeCompare(b.day));
+  // gaps.js holds the one definition both this and the report use.
+  const gaps = documentedGaps(history, window);
   const gapDays = new Set(gaps.map((gap) => gap.day));
   const missingDays = window.filter((day) => !recorded.has(day) && !gapDays.has(day));
   const todayLogged = recorded.has(today);
