@@ -11,6 +11,12 @@
  * The stub keeps the Secret Service locked for a few seconds, longer than
  * snapshot.js's own 4 attempts, then hands over the token: only the wrapper's
  * window can span that, and the run must succeed without a marker.
+ *
+ * The second test pins the number that actually ships (2700 s). It runs the
+ * wrapper with SEVEN_DAY_KEYCHAIN_RETRY_SECONDS unset and moves bash's SECONDS
+ * forward from a `sleep` stub, so 45 minutes of window arithmetic costs no real
+ * time while the deadline, the 60 s spacing and the give-up write are the ones
+ * a boot would see.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -25,6 +31,9 @@ const WRAPPER = path.join(REPO, "logger-run.sh");
 
 const LOCK_SECONDS = 4;
 const WINDOW_SECONDS = 15;
+// logger-run.sh's defaults; the second test must not override them.
+const DEFAULT_WINDOW_SECONDS = 2700;
+const DEFAULT_RETRY_DELAY_SECONDS = 60;
 
 test("the retry window outlasts snapshot's own attempts and recovers when the keyring unlocks", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "seven-day-window-"));
@@ -129,4 +138,90 @@ exec ${JSON.stringify(process.execPath)} "$RUNNER" "$@"
   assert.match(result.stderr, /for up to 15s after start/, "and the window it is bounded by");
 
   await assert.rejects(access(marker, fsConstants.F_OK), { code: "ENOENT" }, "no failure marker");
+});
+
+test("the shipped default is the 45-minute window, spent in full before giving up", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "seven-day-default-window-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const sleepLog = path.join(dir, "sleeps.txt");
+  const token = "unused";
+
+  // Only a keychain failure is waited out, so make every attempt fail that way;
+  // the give-up call is `--missed`, which must succeed for the gap to be written.
+  const fakeNode = path.join(dir, "fake-node");
+  await writeFile(
+    fakeNode,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v26.13.1; exit 0; fi
+for arg in "$@"; do
+  if [ "$arg" = "--missed" ]; then echo "day written as a documented gap"; exit 0; fi
+done
+echo "snapshot failed: Could not read token from keychain after 4 attempts" >&2
+exit 1
+`,
+  );
+  await chmod(fakeNode, 0o755);
+
+  // Fake clock: `sleep` advances the same SECONDS the retry loop compares with,
+  // so the wrapper's arithmetic is unchanged and only wall time is compressed.
+  const clock = path.join(dir, "fake-clock.sh");
+  await writeFile(
+    clock,
+    `sleep() {
+  printf '%s\\n' "$1" >> "$SLEEP_LOG"
+  SECONDS=$((SECONDS + \${1%%.*}))
+}
+`,
+  );
+
+  const script = path.join(dir, "logger-run.sh");
+  await copyFile(WRAPPER, script);
+  await chmod(script, 0o755);
+  const marker = path.join(dir, "data", "logger-last-failure.txt");
+
+  const started = Date.now();
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(script, [], {
+      env: {
+        ...process.env,
+        // No SEVEN_DAY_KEYCHAIN_RETRY_SECONDS / _SNAPSHOT_DELAY_SECONDS: the
+        // wrapper's own defaults are the subject here.
+        SEVEN_DAY_NODE: fakeNode,
+        SEVEN_DAY_KEYRING_WAIT_SECONDS: "0",
+        SEVEN_DAY_PREFLIGHT_DELAY_SECONDS: "0",
+        BASH_ENV: clock,
+        SLEEP_LOG: sleepLog,
+        FREEBUFF_TOKEN: token,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+  const elapsed = Date.now() - started;
+
+  assert.equal(result.code, 1, "the day is lost once the window is spent");
+
+  // 45 retries at 60 s apart is the 2700 s window, spent in full and not before.
+  const sleeps = (await readFile(sleepLog, "utf8")).trim().split("\n").map(Number);
+  assert.equal(
+    sleeps.reduce((sum, seconds) => sum + seconds, 0),
+    DEFAULT_WINDOW_SECONDS,
+    `waited exactly the shipped window (${sleeps.length} sleeps of ${sleeps[0]}s)`,
+  );
+  assert.equal(sleeps.length, DEFAULT_WINDOW_SECONDS / DEFAULT_RETRY_DELAY_SECONDS);
+  assert.match(result.stderr, /keychain unavailable \(attempt 45\)/, "retried every 60 s to the end");
+  assert.match(result.stderr, /for up to 2700s after start/, "and journaled the real window");
+  assert.ok(elapsed < 20000, `fake time, not 45 real minutes (${elapsed}ms)`);
+
+  // The give-up writes the day up rather than leaving a silent hole.
+  const written = await readFile(marker, "utf8");
+  assert.match(written, /keyring was locked/, "the marker names why the run failed");
+  assert.match(written, /documented gap/, "and that the day was written up as one");
+  assert.equal(written.trim().split("\n").length, 1, "marker stays one line");
 });

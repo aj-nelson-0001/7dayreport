@@ -72,15 +72,20 @@ const report = buildReport(history, {
   session: null,
 });
 
-/** The page's own shortGap()/esc(), lifted from the served HTML. */
+/** The page's own shortGap()/esc()/countWindow(), lifted from the served HTML. */
 async function pageHelpers() {
   const html = await readFile(new URL("../public/index.html", import.meta.url), "utf8");
   const shortGap = html.match(/const shortGap = [\s\S]*?\n\};/);
   const esc = html.match(/const esc = [\s\S]*?\n/);
+  const countWindow = html.match(/const countWindow = [\s\S]*?\n\};/);
   assert.ok(shortGap, "public/index.html still defines shortGap()");
   assert.ok(esc, "public/index.html still defines esc()");
+  assert.ok(countWindow, "public/index.html still defines countWindow()");
   const context = vm.createContext({});
-  vm.runInContext(`${esc[0]}\n${shortGap[0]}\nthis.shortGap = shortGap; this.esc = esc;`, context);
+  vm.runInContext(
+    `${esc[0]}\n${shortGap[0]}\n${countWindow[0]}\nthis.shortGap = shortGap; this.esc = esc; this.countWindow = countWindow;`,
+    context,
+  );
   return { html, ...context };
 }
 
@@ -116,6 +121,27 @@ test("--health and the page name the same day with the same reason", async () =>
     /gapWhy" title="\$\{esc\(d\.gapReason\)\}"[^>]*>\$\{esc\(shortGap\(d\.gapReason\)\)\}/,
     "the day cell renders the reason as visible text, not only a tooltip",
   );
+});
+
+test("the day table states the same denominator as --health", async () => {
+  const { countWindow, html } = await pageHelpers();
+  const recorded = report.days.filter((d) => d.recorded).length;
+  assert.equal(recorded, health.history.recordedDays, "same recorded count as --health");
+  assert.equal(report.days.length, health.history.expectedDays, "same window size");
+  assert.equal(
+    countWindow(report.days),
+    `${recorded}/${report.days.length} days recorded \u00b7 1 documented gap`,
+    "the gap is named beside the denominator",
+  );
+  assert.match(html, /<h2>Activity window <span id="stripCount"/, "it sits in the day table's heading");
+  assert.match(
+    html,
+    /getElementById\("stripCount"\)\.textContent = countWindow\(report\.days\)/,
+    "and the table is rendered from that count",
+  );
+  // No gaps: the suffix disappears rather than reading "0 documented gaps".
+  const noGaps = report.days.map((d) => ({ ...d, gapReason: null }));
+  assert.equal(countWindow(noGaps), `${recorded}/${report.days.length} days recorded`);
 });
 
 test("the malformed session row is recorded and never explained away", () => {

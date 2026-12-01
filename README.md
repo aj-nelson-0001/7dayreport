@@ -345,7 +345,8 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   waits for the login keyring, retries a keychain failure, and writes
   `data/logger-last-failure.txt` plus a `data/logger-failures.tsv` line when a
   run fails (Node startup or snapshot); `test/retry-window.test.js` proves the
-  retry window with a stubbed `secret-tool`, no boot needed
+  retry window with a stubbed `secret-tool`, no boot needed, and pins the
+  shipped 2700 s default in fake time
 - `notify-failure.sh` — `OnFailure=` notifier: reads the marker and raises a
   desktop notification (falls back to stderr/journal); `--print` previews the
   text; covered by `test/notify-failure.test.js`
@@ -365,7 +366,9 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   in the other (`test/gap-views.test.js` pins that)
 - `7dayreport.sh` — one-shot launcher (snapshot → server if needed → open browser)
 - `public/index.html` — dashboard UI (projects panel: filter chips, sort,
-  text search, detail modal, snapshot deltas)
+  text search, detail modal, snapshot deltas); the day table is headed
+  `<recorded>/<expected> days recorded · N documented gaps`, the same count
+  `--health` gives
 - `public/projects.html` — generated static export of the project list
 - `data/history.jsonl` — your local per-day history (gitignored, created at
   first log)

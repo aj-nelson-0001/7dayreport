@@ -169,7 +169,7 @@
   <div class="cards" id="cards" style="display:none"></div>
 
   <section class="panel" id="stripPanel" style="display:none">
-    <h2>Activity window</h2>
+    <h2>Activity window <span id="stripCount" class="muted" style="font-weight:400;text-transform:none;letter-spacing:0"></span></h2>
     <div class="strip" id="strip"></div>
     <div class="note" id="note" style="display:none"></div>
   </section>
@@ -234,6 +234,14 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":
 const shortGap = (s, max = 96) => {
   const text = String(s ?? "").trim();
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}\u2026` : text;
+};
+// The day table's denominator, stated the way `--health` and the dashboards
+// state it: a documented gap is a missed day with a reason, so it is named
+// rather than left to be counted as a logged day. Same fields the table renders.
+const countWindow = (days) => {
+  const recorded = days.filter((d) => d.recorded).length;
+  const gaps = days.filter((d) => d.gapReason).length;
+  return `${recorded}/${days.length} days recorded${gaps ? ` · ${gaps} documented gap${gaps === 1 ? "" : "s"}` : ""}`;
 };
 const ago = (days) => days === null || days === undefined ? "never"
   : days === 0 ? "today" : days === 1 ? "yesterday" : `${days}d ago`;
@@ -315,6 +323,7 @@ function render(report, cache) {
 
   // Strip
   document.getElementById("stripPanel").style.display = "";
+  document.getElementById("stripCount").textContent = countWindow(report.days);
   document.getElementById("strip").innerHTML = report.days.map(d => {
     const dow = DOW[new Date(d.day + "T12:00:00Z").getUTCDay()];
     let badge;
