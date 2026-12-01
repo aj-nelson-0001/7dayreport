@@ -368,7 +368,10 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 - `gaps.js` — the one definition of a documented gap (`source: "missed-run"`
   with no session) and of a recorded day; `--health` and the report both ask
   it, so a row cannot be an explained gap in one view and an unexplained hole
-  in the other (`test/gap-views.test.js` pins that)
+  in the other (`test/gap-views.test.js` pins that). It also owns
+  `GAP_REASON_LIMIT` (88) and `shortenReason()`: `--health` prints the gap's
+  reason through it and the page's cell cuts at the same width, so one reason
+  is not two different lengths in the terminal and the tile
 - `7dayreport.sh` — one-shot launcher (snapshot → server if needed → open browser)
 - `public/index.html` — dashboard UI (projects panel: filter chips, sort,
   text search, detail modal, snapshot deltas); the day table is headed

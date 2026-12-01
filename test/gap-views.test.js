@@ -29,7 +29,7 @@ process.env.FREEBUFF_TIMEOUT_MS = "1000";
 
 const { dayKey, shiftDay, loadHistory, buildReport } = await import("../freebuff.js");
 const { checkHealth, formatHealth } = await import("../snapshot.js");
-const { documentedGaps } = await import("../gaps.js");
+const { documentedGaps, shortenReason, GAP_REASON_LIMIT } = await import("../gaps.js");
 
 const REASON =
   "No snapshot: the host was off 00:01-21:27, so the only run of the day was the " +
@@ -113,8 +113,20 @@ test("--health and the page name the same day with the same reason", async () =>
 
   const { shortGap, esc, html } = await pageHelpers();
   const visible = shortGap(reported.gapReason);
-  assert.equal(visible, REASON.slice(0, 95).trimEnd() + "\u2026", "the cell shows the opening as text");
-  assert.ok(visible.length <= 96);
+  assert.equal(
+    visible,
+    REASON.slice(0, GAP_REASON_LIMIT - 1).trimEnd() + "\u2026",
+    "the cell shows the opening as text",
+  );
+  assert.ok(visible.length <= GAP_REASON_LIMIT);
+  // One rule, two views: the health line's reason and the tile's text are the
+  // same cut of the same string, not two lengths that happen to look alike.
+  assert.equal(shortGap(reported.gapReason), shortenReason(reported.gapReason));
+  assert.equal(
+    visible,
+    line.split(" \u2014 ").slice(1).join(" \u2014 "),
+    "--health and the day cell cut the reason at the same width",
+  );
   assert.equal(esc(reported.gapReason), esc(REASON), "the tooltip carries the full reason");
   assert.match(
     html,

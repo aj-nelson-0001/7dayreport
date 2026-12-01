@@ -41,7 +41,7 @@ import {
   windowDays,
 } from "./freebuff.js";
 import { captureProjectsSnapshot, loadProjectsHistory } from "./projects.js";
-import { documentedGaps, isRecorded } from "./gaps.js";
+import { documentedGaps, isRecorded, shortenReason } from "./gaps.js";
 
 const args = process.argv.slice(2);
 const quiet = args.includes("--quiet");
@@ -189,12 +189,6 @@ export async function recordMissedDay({
   const row = { day, timeZone: tz, capturedAt: null, source: "missed-run", reason: text, evidence };
   await saveSnapshot(row, file);
   return { written: true, day, timeZone: tz, reason: text };
-}
-
-/** One line for a documented gap; --json keeps the full reason. */
-function shortenReason(reason, max = 88) {
-  if (!reason) return "no reason recorded";
-  return reason.length > max ? `${reason.slice(0, max - 1).trimEnd()}\u2026` : reason;
 }
 
 function formatHealth(h) {

@@ -234,7 +234,9 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":
 // (the badge tooltip keeps the whole thing) so the gap is explained on the page.
 // The cell carries the whole reason as its title and aria-label and can be
 // tabbed to, so the cut-off end is still reachable without a mouse.
-const shortGap = (s, max = 96) => {
+// 88 is gaps.js's GAP_REASON_LIMIT: --health and this cell cut at the same
+// width, so the same reason is not one length in the terminal and another here.
+const shortGap = (s, max = 88) => {
   const text = String(s ?? "").trim();
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}\u2026` : text;
 };

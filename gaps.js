@@ -23,6 +23,20 @@ export function isDocumentedGap(snap) {
   return !!snap && snap.source === "missed-run" && !snap.session;
 }
 
+/**
+ * How much of a gap's reason a one-line view shows. `--health` prints it on a
+ * single line and the page's day cell has one row, so both cut at the same
+ * width and leave the rest to `--json` and the cell's title. Kept here so the
+ * two views cannot drift apart again (the page mirrors it in shortGap()).
+ */
+export const GAP_REASON_LIMIT = 88;
+
+/** A gap's reason cut to GAP_REASON_LIMIT, with an ellipsis when shortened. */
+export function shortenReason(reason, max = GAP_REASON_LIMIT) {
+  if (!reason) return "no reason recorded";
+  return reason.length > max ? `${reason.slice(0, max - 1).trimEnd()}\u2026` : reason;
+}
+
 /** The gap's reason when the row is a documented gap, else null. */
 export function documentedGapReason(snap) {
   return isDocumentedGap(snap) && typeof snap.reason === "string" ? snap.reason : null;
