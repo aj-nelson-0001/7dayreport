@@ -363,7 +363,8 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   `reason` and `evidence` — no `session` and no `streak`, so the gap stays
   visible in the history instead of being invented; the dashboard prints its
   reason under the day (the tile shows the opening; the whole reason is its
-  tooltip and label, reachable with Tab), `--health` lists it as a
+  tooltip and label, and tapping it — or Enter/Space — opens the full sentence
+  in place, since a touch screen has no hover tooltip), `--health` lists it as a
   `documented gap`, and any later successful run replaces the row
 - `gaps.js` — the one definition of a documented gap (`source: "missed-run"`
   with no session) and of a recorded day; `--health` and the report both ask

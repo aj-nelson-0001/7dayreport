@@ -78,12 +78,18 @@ async function pageHelpers() {
   const shortGap = html.match(/const shortGap = [\s\S]*?\n\};/);
   const esc = html.match(/const esc = [\s\S]*?\n/);
   const countWindow = html.match(/const countWindow = [\s\S]*?\n\};/);
+  const gapCell = html.match(/const gapCell = [\s\S]*?\n\};/);
+  const toggleGap = html.match(/const toggleGap = [\s\S]*?\n\};/);
   assert.ok(shortGap, "public/index.html still defines shortGap()");
   assert.ok(esc, "public/index.html still defines esc()");
   assert.ok(countWindow, "public/index.html still defines countWindow()");
+  assert.ok(gapCell, "public/index.html still defines gapCell()");
+  assert.ok(toggleGap, "public/index.html still defines toggleGap()");
   const context = vm.createContext({});
   vm.runInContext(
-    `${esc[0]}\n${shortGap[0]}\n${countWindow[0]}\nthis.shortGap = shortGap; this.esc = esc; this.countWindow = countWindow;`,
+    `${esc[0]}\n${shortGap[0]}\n${countWindow[0]}\n${gapCell[0]}\n${toggleGap[0]}\n` +
+      "this.shortGap = shortGap; this.esc = esc; this.countWindow = countWindow; " +
+      "this.gapCell = gapCell; this.toggleGap = toggleGap;",
     context,
   );
   return { html, ...context };
@@ -111,7 +117,7 @@ test("--health and the page name the same day with the same reason", async () =>
   assert.ok(line?.includes(gapDay), "the health line names the day");
   assert.ok(line?.includes(REASON.slice(0, 40)), "and starts from the same reason text");
 
-  const { shortGap, esc, html } = await pageHelpers();
+  const { shortGap, esc, gapCell, html } = await pageHelpers();
   const visible = shortGap(reported.gapReason);
   assert.equal(
     visible,
@@ -128,11 +134,23 @@ test("--health and the page name the same day with the same reason", async () =>
     "--health and the day cell cut the reason at the same width",
   );
   assert.equal(esc(reported.gapReason), esc(REASON), "the tooltip carries the full reason");
-  assert.match(
-    html,
-    /gapWhy"[^>]*\btabindex="0"[^>]*title="\$\{esc\(d\.gapReason\)\}"[^>]*aria-label="\$\{esc\(d\.gapReason\)\}"[^>]*>\$\{esc\(shortGap\(d\.gapReason\)\)\}/,
-    "the day cell renders the reason as visible, focusable text with the full reason as its label",
+
+  assert.match(html, /: d\.gapReason \? gapCell\(d\.gapReason\)/, "the day table renders a gap through gapCell()");
+  const cell = gapCell(reported.gapReason);
+  assert.match(cell, /class="muted gapWhy cut"/, "a reason longer than the cell is marked as cut");
+  assert.match(cell, /\btabindex="0"/, "the cell is focusable");
+  assert.match(cell, /role="button"/, "and announced as something that opens");
+  assert.match(cell, /aria-expanded="false"/, "closed until asked");
+  assert.ok(
+    cell.includes(`data-full="${esc(reported.gapReason)}"`),
+    "the whole sentence rides along, so opening needs no fetch",
   );
+  assert.ok(cell.includes(`title="${esc(reported.gapReason)}"`), "hover still gets the whole reason");
+  assert.ok(cell.includes(`aria-label="${esc(reported.gapReason)}"`), "and so does a screen reader");
+  assert.ok(cell.endsWith(`>${esc(visible)}</span>`), "the visible text is the same cut as --health's");
+  // A reason that already fits is not marked as cut.
+  assert.match(gapCell("host was off"), /class="muted gapWhy"/);
+  assert.ok(gapCell("host was off").endsWith(">host was off</span>"));
   assert.match(
     html,
     /\.day \.nums \.gapWhy \{[^}]*cursor: help/,
@@ -143,6 +161,36 @@ test("--health and the page name the same day with the same reason", async () =>
     /\.day \.nums \.gapWhy:focus-visible \{[^}]*outline/,
     "and a keyboard focus is visible, not only a mouse hover",
   );
+});
+
+test("a tap or Enter on the tile opens the whole reason in place", async () => {
+  const { shortGap, gapCell, toggleGap, html } = await pageHelpers();
+  const element = (full) => {
+    const attrs = { "aria-expanded": "false" };
+    return {
+      dataset: { full },
+      textContent: shortGap(full),
+      getAttribute: (k) => attrs[k] ?? null,
+      setAttribute: (k, v) => { attrs[k] = v; },
+    };
+  };
+  const tile = element(REASON);
+  assert.equal(tile.textContent, shortGap(REASON));
+  toggleGap(tile);
+  assert.equal(tile.textContent, REASON, "the whole sentence appears where the cut was");
+  assert.equal(tile.getAttribute("aria-expanded"), "true", "and the cell says it is open");
+  toggleGap(tile);
+  assert.equal(tile.textContent, shortGap(REASON), "a second tap goes back to the cut");
+  assert.equal(tile.getAttribute("aria-expanded"), "false");
+  assert.equal(gapCell(REASON).includes("cut"), true);
+
+  // Delegated listeners: the table is re-rendered on every load, so the cell
+  // that exists at load is not the one that gets tapped later.
+  assert.match(html, /document\.addEventListener\("click",[\s\S]*?closest\?\.\("\.gapWhy"\)[\s\S]*?toggleGap\(el\)/);
+  assert.match(html, /document\.addEventListener\("keydown",[\s\S]*?e\.key !== "Enter" && e\.key !== " "[\s\S]*?toggleGap\(el\)/);
+  // The page itself says the reason is cut; the hint goes when it is open.
+  assert.match(html, /\.day \.nums \.gapWhy\.cut::after \{ content: " more"/);
+  assert.match(html, /\.day \.nums \.gapWhy\[aria-expanded="true"\]::after \{ content: ""/);
 });
 
 test("the day table states the same denominator as --health", async () => {
