@@ -1,12 +1,16 @@
 /**
- * logger-run.sh: the preflight that runs before Node.
+ * logger-run.sh: the preflight + run wrapper for the systemd timer.
  *
- * Node can fail to start at all (a package upgrade swapped libsimdjson.so.36
- * for .so.37 and left nodejs linked against the old soname), so a check inside
- * snapshot.js can never report it. These tests point SEVEN_DAY_NODE at fake
- * binaries and assert the wrapper's three outcomes: actionable marker + exit 1
- * for a broken shared library, a different hint when the binary is missing,
- * and a clean marker-clearing run when Node works.
+ * Two failures are invisible from inside snapshot.js — Node failing to start
+ * (a package upgrade swapped libsimdjson.so.36 for .so.37 and left nodejs
+ * linked against the old soname) and a run that starts but cannot read the
+ * login keyring (the boot catch-up run can beat gnome-keyring to the session
+ * bus). These tests point SEVEN_DAY_NODE at fake binaries and assert the
+ * wrapper's outcomes: actionable marker + exit 1 for a broken shared library,
+ * a different hint when the binary is missing, a clean marker-clearing run
+ * when Node works, a boot run that waits for the Secret Service to reach the
+ * session bus, and a keyring failure that is retried and then recorded rather
+ * than left in the journal alone.
  *
  * The script is copied into a temp directory so $DIR (and therefore the marker
  * under data/) stays in the fixture, never in the real data directory.
@@ -25,7 +29,18 @@ const SOURCE = new URL("../logger-run.sh", import.meta.url).pathname;
 function run(script, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(script, [], {
-      env: { ...process.env, SEVEN_DAY_PREFLIGHT_ATTEMPTS: "1", ...env },
+      env: {
+        ...process.env,
+        SEVEN_DAY_PREFLIGHT_ATTEMPTS: "1",
+        // The keyring probe is about the host session bus, not this script: a
+        // CI box without one must not spend the boot wait before each run.
+        SEVEN_DAY_KEYRING_WAIT_SECONDS: "0",
+        SEVEN_DAY_SNAPSHOT_DELAY_SECONDS: "0",
+        // A keychain failure otherwise retries for 45 min waiting for the login
+        // to unlock the keyring; tests that expect a failure close that window.
+        SEVEN_DAY_KEYCHAIN_RETRY_SECONDS: "0",
+        ...env,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -59,6 +74,117 @@ const brokenNode = `#!/bin/sh
 echo "node: error while loading shared libraries: libsimdjson.so.36: cannot open shared object file: No such file or directory" >&2
 exit 127
 `;
+
+// A node that starts but finds the login keyring locked: the failure that used
+// to reach only the journal, because the old wrapper had already exec'd Node.
+const lockedKeyringNode = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v26.13.1; exit 0; fi
+echo "keychain lookup failed (attempt 4/4): secret-tool lookup service freebuff-cli failed" >&2
+echo "snapshot failed: Could not read token from keychain after 4 attempts (service=freebuff-cli, account=/home/andy/.config/manicode/credentials.json)" >&2
+exit 1
+`;
+
+test("a locked keyring is recorded in the marker, not just the journal", async (t) => {
+  const f = await fixture(t);
+  const node = await stubNode(f.dir, lockedKeyringNode);
+
+  const { code, stderr } = await run(f.script, {
+    SEVEN_DAY_NODE: node,
+  });
+
+  assert.equal(code, 1, "an unloggable day must fail the run");
+  const message = (await readFile(f.marker, "utf8")).trim().split("\t").slice(1).join("\t");
+  assert.match(message, /login keyring/, "names the cause, not just the raw stderr");
+  assert.match(message, /Could not read token from keychain/, "keeps the original error");
+  assert.doesNotMatch(message, /reinstall nodejs/, "not misreported as a Node ABI failure");
+  assert.match(stderr, /snapshot failed: Could not read token/, "the full output still reaches the journal");
+});
+
+test("waits for the keyring to reach the session bus before logging", async (t) => {
+  const f = await fixture(t);
+  const bin = path.join(f.dir, "bin");
+  await mkdir(bin, { recursive: true });
+  // A session bus that exists but has not registered the Secret Service yet —
+  // the state a boot catch-up run used to log straight into.
+  const busctl = path.join(bin, "busctl");
+  await writeFile(busctl, "#!/bin/sh\nprintf 'NAME PID PROCESS USER CONNECTION UNIT\n:1.1 1 systemd andy :1.1 user@1000.service\n'\n");
+  await chmod(busctl, 0o755);
+  const node = await stubNode(f.dir, "#!/bin/sh\nexit 0\n");
+
+  const started = Date.now();
+  const { code, stderr } = await run(f.script, {
+    SEVEN_DAY_NODE: node,
+    SEVEN_DAY_KEYRING_WAIT_SECONDS: "2",
+    SEVEN_DAY_KEYRING_POLL_SECONDS: "1",
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+  });
+  const waited = Date.now() - started;
+
+  assert.equal(code, 0, "a keyring that never appears must not fail the run");
+  assert.ok(waited >= 1500, `the wrapper waits for the bus before running (waited ${waited}ms)`);
+  assert.match(stderr, /org\.freedesktop\.secrets is still missing/);
+  await assert.rejects(access(f.marker, fsConstants.F_OK), { code: "ENOENT" }, "no marker when the snapshot lands");
+});
+
+test("a keyring failure is retried before it is recorded", async (t) => {
+  const f = await fixture(t);
+  const counter = path.join(f.dir, "attempts.txt");
+  const node = await stubNode(
+    f.dir,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v26.13.1; exit 0; fi
+n=0; [ -f "$COUNTER_FILE" ] && n="$(cat "$COUNTER_FILE")"
+n=$((n + 1)); echo "$n" > "$COUNTER_FILE"
+if [ "$n" -lt 2 ]; then
+  echo "snapshot failed: Could not read token from keychain after 4 attempts" >&2
+  exit 1
+fi
+exit 0
+`,
+  );
+
+  const { code } = await run(f.script, {
+    SEVEN_DAY_NODE: node,
+    COUNTER_FILE: counter,
+    SEVEN_DAY_KEYCHAIN_RETRY_SECONDS: "10",
+  });
+
+  assert.equal(code, 0, "the retry the keyring needed must not fail the day");
+  assert.equal((await readFile(counter, "utf8")).trim(), "2", "the snapshot ran again after the keychain error");
+  await assert.rejects(access(f.marker, fsConstants.F_OK), { code: "ENOENT" }, "no marker after the successful retry");
+});
+
+test("a keyring lock outlasting the old 3-attempt cap still gets logged", async (t) => {
+  // 2026-11-30: the boot catch-up ran 45s after boot, the login (which unlocks
+  // the keyring) came 30 min later, and the wrapper gave up after ~45s — the
+  // next run only came at 09:15 the following morning, losing the day.
+  const f = await fixture(t);
+  const counter = path.join(f.dir, "attempts.txt");
+  const node = await stubNode(
+    f.dir,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v26.13.1; exit 0; fi
+n=0; [ -f "$COUNTER_FILE" ] && n="$(cat "$COUNTER_FILE")"
+n=$((n + 1)); echo "$n" > "$COUNTER_FILE"
+if [ "$n" -lt 4 ]; then
+  echo "snapshot failed: Could not read token from keychain after 4 attempts" >&2
+  exit 1
+fi
+exit 0
+`,
+  );
+
+  const { code } = await run(f.script, {
+    SEVEN_DAY_NODE: node,
+    COUNTER_FILE: counter,
+    SEVEN_DAY_KEYCHAIN_RETRY_SECONDS: "30",
+    SEVEN_DAY_SNAPSHOT_DELAY_SECONDS: "1",
+  });
+
+  assert.equal(code, 0, "the day is logged once the keyring finally unlocks");
+  assert.equal((await readFile(counter, "utf8")).trim(), "4", "kept retrying past the old cap of 3");
+  await assert.rejects(access(f.marker, fsConstants.F_OK), { code: "ENOENT" });
+});
 
 test("a broken shared library is recorded as an actionable marker and exit 1", async (t) => {
   const f = await fixture(t);

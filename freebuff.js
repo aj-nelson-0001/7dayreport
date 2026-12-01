@@ -339,6 +339,12 @@ export function buildReport(historyMap, live) {
       source: snapActive && streakCovered ? "both" : snapActive ? "snapshot" : streakCovered ? "streak" : "none",
       recorded,
       backfilled: !!snap && snap.source === "streak-backfill",
+      // A documented gap (source "missed-run") explains the missing day
+      // instead of inventing numbers: no session, no streak, just the reason.
+      gapReason:
+        snap && snap.source === "missed-run" && typeof snap.reason === "string"
+          ? snap.reason
+          : null,
       capturedAt: snap?.capturedAt || null,
       streakBonus: active ? dailyBonus : 0,
       // Streak length on that day: from a backfilled row, else derived from the

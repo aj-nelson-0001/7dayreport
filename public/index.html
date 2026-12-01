@@ -314,12 +314,13 @@ function render(report, cache) {
     if (d.recorded) badge = `<span class="badge recorded">logged</span>`;
     else if (d.backfilled) badge = `<span class="badge streak" title="no snapshot was captured that day; streak length is derived from the newest snapshot">derived</span>`;
     else if (d.active) badge = `<span class="badge streak">streak</span>`;
+    else if (d.gapReason) badge = `<span class="badge pend" title="${esc(d.gapReason)}">missed</span>`;
     else badge = `<span class="badge pend">no data</span>`;
     const nums = d.recorded
       ? `spent <b>${fmt(d.spent)}</b><br/>balance <b>${fmt(d.balance)}</b>`
       : d.backfilled
         ? `streak <b>${fmt(d.streakOnDay)}</b><br/><span class="muted">no snapshot</span>`
-        : (d.active ? `<span class="muted">active (streak)</span>` : `<span class="muted">—</span>`);
+        : (d.active ? `<span class="muted">active (streak)</span>` : d.gapReason ? `<span class="muted">unlogged</span>` : `<span class="muted">—</span>`);
     return `<div class="day ${d.active ? "active" : "inactive"} ${d.isToday ? "today" : ""}">
       <div class="dot"></div>
       <div class="dow">${dow}</div>

@@ -10,10 +10,11 @@
  * per-day spend numbers fill in as real history accumulates. Safe to run
  * multiple times per day: it upserts by calendar day, keeping one row per day.
  *
- * `--health` cannot see one failure mode: Node failing to start at all (e.g.
- * a package upgrade breaking a shared library). logger-run.sh runs before
- * Node and records that case in data/logger-last-failure.txt, which --health
- * reports here.
+ * `--health` cannot see two failure modes: Node failing to start at all (e.g.
+ * a package upgrade breaking a shared library), and a run that starts but
+ * cannot read the login keychain (a boot catch-up run beats gnome-keyring to
+ * the session bus). logger-run.sh runs before Node and records either case in
+ * data/logger-last-failure.txt, which --health reports here.
  */
 
 import { readFile, stat } from "node:fs/promises";
@@ -38,9 +39,13 @@ const health = args.includes("--health");
 const json = args.includes("--json");
 
 const FAILURE_FILE = path.join(path.dirname(HISTORY_FILE), "logger-last-failure.txt");
+// logger-run.sh prefixes its own hints for the two cases it records; anything
+// else in the marker came from a run that started but did not finish.
+const NODE_STARTUP_MESSAGE = /^Node (cannot start|not found|failed its startup preflight)/;
 
 /**
- * Read the marker logger-run.sh writes when Node itself could not start.
+ * Read the marker logger-run.sh writes when a run failed (Node could not start,
+ * or it started and the keychain/snapshot failed).
  * A successful run deletes it; one that predates the newest snapshot is
  * ignored so a repaired failure cannot keep the health check red.
  */
@@ -49,16 +54,17 @@ async function readPreflightFailure(lastCapturedAt) {
   try {
     raw = await readFile(FAILURE_FILE, "utf8");
   } catch (err) {
-    if (err.code === "ENOENT") return { recent: false, at: null, message: null };
+    if (err.code === "ENOENT") return { recent: false, at: null, message: null, kind: null };
     throw err;
   }
   const [at, ...rest] = raw.trim().split("\t");
   const message = rest.join("\t").trim() || raw.trim();
+  const kind = NODE_STARTUP_MESSAGE.test(message) ? "node" : "snapshot";
   // Compare file times, not the text timestamp: `date -Ins` and other writers
   // format seconds differently and Date.parse() is not a reliable comparator.
   const { mtimeMs } = await stat(FAILURE_FILE);
   const recent = !lastCapturedAt || mtimeMs > Date.parse(lastCapturedAt);
-  return { recent, at: at || null, message };
+  return { recent, at: at || null, message, kind };
 }
 
 /** Check that this host can log, and that it actually has been logging. */
@@ -145,8 +151,13 @@ function formatHealth(h) {
   if (g.missingDays.length) lines.push(`  missing days    ${g.missingDays.join(", ")}`);
 
   if (h.preflight.recent) {
-    lines.push(`  preflight       ${mark(false)} ${h.preflight.message}`);
-    lines.push("                  fix: reinstall nodejs (or point SEVEN_DAY_NODE at a working node), then re-run");
+    if (h.preflight.kind === "node") {
+      lines.push(`  preflight       ${mark(false)} ${h.preflight.message}`);
+      lines.push("                  fix: reinstall nodejs (or point SEVEN_DAY_NODE at a working node), then re-run");
+    } else {
+      // The message already says what to fix (keyring, token, API).
+      lines.push(`  last run        ${mark(false)} ${h.preflight.message}`);
+    }
   } else {
     lines.push(`  preflight       no node-startup failure recorded ${mark(true)}`);
   }
@@ -155,6 +166,9 @@ function formatHealth(h) {
   lines.push(`logger health: ${h.ok ? "OK" : "FAIL"}`);
   if (g.status === "stale") {
     lines.push("  history is stale \u2014 run `node snapshot.js`, then check `systemctl --user status 7dayreport-log.timer`");
+  }
+  if (h.preflight.recent) {
+    lines.push("  the last scheduled run failed \u2014 fix the cause above, then run `./logger-run.sh`");
   }
   return lines.join("\n");
 }

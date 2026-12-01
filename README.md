@@ -34,7 +34,7 @@ node snapshot.js          # capture today's snapshot into data/history.jsonl
                           #  data/projects-history.jsonl)
 node snapshot.js --quiet  # same, silent
 node snapshot.js --health # check logger health (node, auth/API, freshness,
-                          # 7-day coverage, last preflight failure); exit 1 on
+                          # 7-day coverage, last failed run); exit 1 on
                           # API failure, stale history or a recent ABI failure
 node snapshot.js --health --json  # same checks, machine-readable output
 node backfill-streak.js   # fill days the logger missed with streak-derived rows
@@ -93,30 +93,42 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 ExecStart=/home/andy/Projects/7dayreport/logger-run.sh
 ```
 
-`ExecStart` points at `logger-run.sh`, not at Node directly. Node can fail to
-start at all — a package upgrade once swapped `libsimdjson.so.36` for `.so.37`
-and left `nodejs` linked against the old soname, so every run died with
-`cannot open shared object file` and a check *inside* `snapshot.js` could never
-report it. The wrapper:
+`ExecStart` points at `logger-run.sh`, not at Node directly, because two
+failures are invisible from inside `snapshot.js`. Node can fail to start at all
+— a package upgrade once swapped `libsimdjson.so.36` for `.so.37` and left
+`nodejs` linked against the old soname, so every run died with `cannot open
+shared object file`. And a run that starts can still be unable to read the
+token: the boot catch-up fires at 10:35 before gnome-keyring has registered
+`org.freedesktop.secrets`, so it died with `Could not read token from keychain
+after 4 attempts` and left only a journal line. The wrapper:
 
 - runs `"$NODE" --version` first, retrying 3× at 2s intervals (a package
-transaction or keyring unlock may be mid-flight);
-- on success clears any stale marker and `exec`s `snapshot.js --quiet`;
-- on failure classifies the error (missing shared library, missing binary,
-  anything else), writes a one-line marker to `data/logger-last-failure.txt`
-  (`ISO-timestamp<TAB>message`), appends the same line to
-  `data/logger-failures.tsv`, and exits 1.
+  transaction can be mid-flight);
+- waits up to 60s for `org.freedesktop.secrets` to appear on the session bus
+  (`busctl --user list`) before running — the boot catch-up can beat the
+  desktop session to it; a host with no session bus to inspect is not delayed;
+- runs `snapshot.js --quiet`; a keychain failure is retried once a minute until
+  the login keyring unlocks, up to 45 minutes
+  (`SEVEN_DAY_KEYCHAIN_RETRY_SECONDS`) — the keyring is only unlocked by the
+  graphical login, which can be half an hour after the boot catch-up run. Any
+  other failure is recorded immediately;
+- on success clears any stale marker and exits 0;
+- on failure classifies the error — missing shared library, missing binary,
+  locked/unreachable keyring, rejected token, anything else — writes a one-line
+  marker to `data/logger-last-failure.txt` (`ISO-timestamp<TAB>message`),
+  appends the same line to `data/logger-failures.tsv`, and exits 1.
 
 `node snapshot.js --health` reads that marker and reports a failure newer than
-the last successful snapshot, so a broken Node shows up as a red line in the
-dashboard's `/info` output rather than an empty history.
+the last successful snapshot (`last run` for a keychain or API failure,
+`preflight` for a Node that could not start), so a broken night shows up as a
+red health line rather than an empty history.
 
 `data/logger-failures.tsv` is the short incident history, newest last: one
 `ISO-timestamp<TAB>message` line per UTC day, capped to the last 20 lines
 (`SEVEN_DAY_FAILURE_HISTORY_LIMIT`). When the timer retries on an already
 broken day only that day's last message is kept, so the cap covers 20 days
 rather than a handful of retries. A successful run never deletes it — that is
-what lets the dashboard show past incidents after the logger recovers.
+what lets you see past incidents after the logger recovers.
 
 ### Desktop notification on failure
 
@@ -277,6 +289,12 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   `/usr/bin/node`)
 - `SEVEN_DAY_PREFLIGHT_ATTEMPTS` / `SEVEN_DAY_PREFLIGHT_DELAY_SECONDS` —
   wrapper retry count and gap (defaults 3 and 2)
+- `SEVEN_DAY_KEYRING_WAIT_SECONDS` / `SEVEN_DAY_KEYRING_POLL_SECONDS` — how
+  long the wrapper waits for `org.freedesktop.secrets` before running, and the
+  poll gap (defaults 60 and 5; a host with no session bus is not delayed)
+- `SEVEN_DAY_KEYCHAIN_RETRY_SECONDS` / `SEVEN_DAY_SNAPSHOT_DELAY_SECONDS` —
+  how long the wrapper keeps retrying a keychain failure and the gap between
+  attempts (defaults 2700 and 60)
 - `SEVEN_DAY_FAILURE_HISTORY_LIMIT` — lines kept in
   `data/logger-failures.tsv` (default 20)
 - `SEVEN_DAY_NOTIFY_BIN` — command `notify-failure.sh` uses to notify
@@ -312,16 +330,22 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   exported `projects.json` (read-only, no scan)
 - `snapshot.js` — daily logger CLI (Freebuff state + projects progress row);
   `--health` / `--health --json` checks node, auth/API, history freshness and
-  the last preflight failure
+  the last failed run (Node startup or keychain/snapshot)
 - `logger-run.sh` — preflight + run wrapper for cron/systemd (see above);
-  writes `data/logger-last-failure.txt` and appends
-  `data/logger-failures.tsv` when Node cannot start
+  waits for the login keyring, retries a keychain failure, and writes
+  `data/logger-last-failure.txt` plus a `data/logger-failures.tsv` line when a
+  run fails (Node startup or snapshot)
 - `notify-failure.sh` — `OnFailure=` notifier: reads the marker and raises a
   desktop notification (falls back to stderr/journal); `--print` previews the
   text; covered by `test/notify-failure.test.js`
 - `backfill-streak.js` — writes `source: "streak-backfill"` rows for days with
   no snapshot: streak length derived from the newest real snapshot, `session`
   left null so the day never counts as having spend data
+- a day the logger never captured and the streak cannot reconstruct (the host
+  was off and the keyring stayed locked past every retry) is recorded as
+  `source: "missed-run"` with just `day`, `timeZone`, `reason` and `evidence` —
+  no `session` and no `streak`, so the gap stays visible in the history instead
+  of being invented
 - `7dayreport.sh` — one-shot launcher (snapshot → server if needed → open browser)
 - `public/index.html` — dashboard UI (projects panel: filter chips, sort,
   text search, detail modal, snapshot deltas)
@@ -330,5 +354,5 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   first log)
 - `data/projects-history.jsonl` — daily projects snapshots (gitignored,
   created at first log)
-- `data/logger-last-failure.txt` — latest preflight failure marker (gitignored)
-- `data/logger-failures.tsv` — capped history of preflight failures (gitignored)
+- `data/logger-last-failure.txt` — latest failed-run marker (gitignored)
+- `data/logger-failures.tsv` — capped history of failed runs (gitignored)
