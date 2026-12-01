@@ -15,10 +15,15 @@
  * cannot read the login keychain (a boot catch-up run beats gnome-keyring to
  * the session bus). logger-run.sh runs before Node and records either case in
  * data/logger-last-failure.txt, which --health reports here.
+ *
+ * A day the logger knows it missed is written to history as
+ * `source: "missed-run"` with a reason. --health lists those separately from
+ * days nothing explains, so a documented gap is not confused with a hole.
  */
 
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   captureSnapshot,
@@ -89,7 +94,15 @@ async function checkHealth() {
   const today = dayKey(new Date(), timeZone);
   const window = windowDays(today, REPORT_DAYS);
   const recorded = new Set(captured.map((s) => s.day));
-  const missingDays = window.filter((day) => !recorded.has(day));
+  // A documented gap is recorded history explaining a day the logger missed.
+  // It stays out of `recorded` (no snapshot means no spend numbers) and out of
+  // `missingDays` (nothing is unexplained), and is reported on its own line.
+  const gaps = [...history.values()]
+    .filter((s) => s && s.source === "missed-run" && window.includes(s.day) && !recorded.has(s.day))
+    .map((s) => ({ day: s.day, reason: typeof s.reason === "string" ? s.reason : null }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const gapDays = new Set(gaps.map((gap) => gap.day));
+  const missingDays = window.filter((day) => !recorded.has(day) && !gapDays.has(day));
   const todayLogged = recorded.has(today);
   const ageHours = last ? (Date.now() - Date.parse(last.capturedAt)) / 3600000 : null;
   // Same thresholds as buildLoggerStatus(): today logged is ok; a snapshot
@@ -118,12 +131,19 @@ async function checkHealth() {
       today,
       todayLogged,
       timeZone,
-      recordedDays: window.length - missingDays.length,
+      recordedDays: window.filter((day) => recorded.has(day)).length,
       expectedDays: window.length,
       missingDays,
+      gaps,
     },
     preflight,
   };
+}
+
+/** One line for a documented gap; --json keeps the full reason. */
+function shortenReason(reason, max = 88) {
+  if (!reason) return "no reason recorded";
+  return reason.length > max ? `${reason.slice(0, max - 1).trimEnd()}\u2026` : reason;
 }
 
 function formatHealth(h) {
@@ -149,6 +169,9 @@ function formatHealth(h) {
         : `stale ${mark(false)}`;
   lines.push(`  last snapshot   ${lastText} \u00b7 ${state} \u00b7 ${g.recordedDays}/${g.expectedDays} days recorded`);
   if (g.missingDays.length) lines.push(`  missing days    ${g.missingDays.join(", ")}`);
+  for (const gap of g.gaps) {
+    lines.push(`  documented gap  ${gap.day} \u2014 ${shortenReason(gap.reason)}`);
+  }
 
   if (h.preflight.recent) {
     if (h.preflight.kind === "node") {
@@ -173,7 +196,13 @@ function formatHealth(h) {
   return lines.join("\n");
 }
 
-if (health) {
+export { checkHealth, formatHealth };
+
+// Importing this file (the tests do) must not capture a snapshot.
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain && health) {
   try {
     const result = await checkHealth();
     process.stdout.write((json ? JSON.stringify(result, null, 2) : formatHealth(result)) + "\n");
@@ -184,38 +213,41 @@ if (health) {
   }
 }
 
-try {
-  const snap = await captureSnapshot();
-  const history = await loadHistory();
-  // Same daily run also records a compact projects-scan row (progress over time).
-  const projSnap = await captureProjectsSnapshot({ day: snap.day });
-  const projHistory = await loadProjectsHistory();
+if (isMain) {
+  try {
+    const snap = await captureSnapshot();
+    const history = await loadHistory();
+    // Same daily run also records a compact projects-scan row (progress over time).
+    const projSnap = await captureProjectsSnapshot({ day: snap.day });
+    const projHistory = await loadProjectsHistory();
 
-  if (!quiet) {
-    const balance = totalBalance(snap.session);
-    const daily = snap.session?.freebucks?.daily || {};
-    const streak = snap.streak || {};
-    const lines = [
-      `Snapshot saved for ${snap.day} (${snap.timeZone})`,
-      `  balance ${balance} (daily ${daily.remaining ?? "?"}/${daily.limit ?? "?"}, wallet ${snap.session?.freebucks?.wallet?.balance ?? "?"})`,
-      `  streak ${streak.streak ?? "?"} days · today used ${streak.todayUsed ? "yes" : "no"} · credited ${streak.todayCredited ? "yes" : "no"}`,
-      `  history now has ${history.size} day${history.size === 1 ? "" : "s"} (${REPORT_DAYS}-day window fills up as days accumulate)`,
-      `  projects ${projSnap.counts.total} total · ${projSnap.counts.active7d} active this week · ${projSnap.counts.withDocs} with docs · ${projHistory.size} snapshot day${projHistory.size === 1 ? "" : "s"}`,
-    ];
-    // Same warning the dashboard and --print show: the run captured no usage
-    // today, so an existing streak will end at the next reset.
-    if (streak.todayUsed === false && (streak.streak ?? 0) > 0) {
-      const resetMs = streak.nextResetAt ? Date.parse(streak.nextResetAt) - Date.now() : null;
-      const left = resetMs === null || Number.isNaN(resetMs) ? null : Math.max(0, resetMs);
-      lines.push(
-        `  ⚠ no usage today — ${left === null ? "streak ends at the next reset" : `use Freebuff within ${formatDuration(left)} to keep the ${streak.streak}-day streak`}` +
-          (streak.nextResetAt ? ` (reset ${new Date(streak.nextResetAt).toLocaleString()})` : ""),
-      );
+    if (!quiet) {
+      const balance = totalBalance(snap.session);
+      const daily = snap.session?.freebucks?.daily || {};
+      const streak = snap.streak || {};
+      const lines = [
+        `Snapshot saved for ${snap.day} (${snap.timeZone})`,
+        `  balance ${balance} (daily ${daily.remaining ?? "?"}/${daily.limit ?? "?"}, wallet ${snap.session?.freebucks?.wallet?.balance ?? "?"})`,
+        `  streak ${streak.streak ?? "?"} days · today used ${streak.todayUsed ? "yes" : "no"} · credited ${streak.todayCredited ? "yes" : "no"}`,
+        `  history now has ${history.size} day${history.size === 1 ? "" : "s"} (${REPORT_DAYS}-day window fills up as days accumulate)`,
+        `  projects ${projSnap.counts.total} total · ${projSnap.counts.active7d} active this week · ${projSnap.counts.withDocs} with docs · ${projHistory.size} snapshot day${projHistory.size === 1 ? "" : "s"}`,
+      ];
+      // Same warning the dashboard and --print show: the run captured no usage
+      // today, so an existing streak will end at the next reset.
+      if (streak.todayUsed === false && (streak.streak ?? 0) > 0) {
+        const resetMs = streak.nextResetAt ? Date.parse(streak.nextResetAt) - Date.now() : null;
+        const left = resetMs === null || Number.isNaN(resetMs) ? null : Math.max(0, resetMs);
+        lines.push(
+          `  ⚠ no usage today — ${left === null ? "streak ends at the next reset" : `use Freebuff within ${formatDuration(left)} to keep the ${streak.streak}-day streak`}` +
+            (streak.nextResetAt ? ` (reset ${new Date(streak.nextResetAt).toLocaleString()})` : ""),
+        );
+      }
+
+      console.log(lines.join("\n"));
     }
-    console.log(lines.join("\n"));
+    process.exit(0);
+  } catch (err) {
+    console.error(`snapshot failed: ${err.message || err}`);
+    process.exit(1);
   }
-  process.exit(0);
-} catch (err) {
-  console.error(`snapshot failed: ${err.message || err}`);
-  process.exit(1);
 }
