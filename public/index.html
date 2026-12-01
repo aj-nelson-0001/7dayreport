@@ -51,6 +51,13 @@
 
   /* 7-day strip */
   .strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; }
+  /* A phone has no room for seven columns: they overflow the page and the last
+     days (where a gap usually sits) land off-screen, out of reach of a tap.
+     Two columns keep every tile on the page and wide enough to read a reason. */
+  @media (max-width: 560px) {
+    .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .day .nums .gapWhy { font-size: 10.5px; }
+  }
   .day { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 10px; text-align: center; }
   .day.today { border-color: var(--accent); }
   .day .dot { width: 12px; height: 12px; border-radius: 50%; margin: 0 auto 8px; }
@@ -256,15 +263,23 @@ const countWindow = (days) => {
 // data-full and opens in place on tap, Enter or Space (a title tooltip never
 // appears on a touch screen). title/aria-label keep the full sentence for hover
 // and for screen readers, and the cut is marked so it reads as truncated.
-const gapCell = (reason) => {
+// Which days the reader has opened, kept only in memory. Every re-render of the
+// table (Refresh, Log today, a reload) clears it, so a cell never comes back
+// expanded to a sentence the reader did not ask for again — and the set is what
+// makes that deliberate rather than an accident of innerHTML being replaced.
+const openGaps = new Set();
+const resetGaps = () => openGaps.size && openGaps.clear();
+const gapCell = (reason, day) => {
   const text = String(reason ?? "").trim();
   const visible = shortGap(text);
   const cut = visible === text ? "" : " cut";
-  return `<span class="muted gapWhy${cut}" tabindex="0" role="button" aria-expanded="false" data-full="${esc(text)}" title="${esc(text)}" aria-label="${esc(text)}">${esc(visible)}</span>`;
+  const open = openGaps.has(day);
+  return `<span class="muted gapWhy${cut}" tabindex="0" role="button" aria-expanded="${open}" data-day="${esc(day)}" data-full="${esc(text)}" title="${esc(text)}" aria-label="${esc(text)}">${esc(open ? text : visible)}</span>`;
 };
 const toggleGap = (el) => {
   const open = el.getAttribute("aria-expanded") === "true";
   const full = el.dataset.full ?? "";
+  if (open) openGaps.delete(el.dataset.day); else openGaps.add(el.dataset.day);
   el.textContent = open ? shortGap(full) : full;
   el.setAttribute("aria-expanded", open ? "false" : "true");
 };
@@ -362,6 +377,7 @@ function render(report, cache) {
   // Strip
   document.getElementById("stripPanel").style.display = "";
   document.getElementById("stripCount").textContent = countWindow(report.days);
+  resetGaps();
   document.getElementById("strip").innerHTML = report.days.map(d => {
     const dow = DOW[new Date(d.day + "T12:00:00Z").getUTCDay()];
     let badge;
@@ -375,7 +391,7 @@ function render(report, cache) {
       : d.backfilled
         ? `streak <b>${fmt(d.streakOnDay)}</b><br/><span class="muted">no snapshot</span>`
         : (d.active ? `<span class="muted">active (streak)</span>`
-          : d.gapReason ? gapCell(d.gapReason)
+          : d.gapReason ? gapCell(d.gapReason, d.day)
           : `<span class="muted">—</span>`);
     return `<div class="day ${d.active ? "active" : "inactive"} ${d.isToday ? "today" : ""}">
       <div class="dot"></div>

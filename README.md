@@ -364,8 +364,10 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   visible in the history instead of being invented; the dashboard prints its
   reason under the day (the tile shows the opening; the whole reason is its
   tooltip and label, and tapping it — or Enter/Space — opens the full sentence
-  in place, since a touch screen has no hover tooltip), `--health` lists it as a
-  `documented gap`, and any later successful run replaces the row
+  in place, since a touch screen has no hover tooltip; refreshing or reloading
+  the table closes every opened reason again, so a reload never leaves one
+  expanded), `--health` lists it as a `documented gap`, and any later successful
+  run replaces the row
 - `gaps.js` — the one definition of a documented gap (`source: "missed-run"`
   with no session) and of a recorded day; `--health` and the report both ask
   it, so a row cannot be an explained gap in one view and an unexplained hole
@@ -377,7 +379,9 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
 - `public/index.html` — dashboard UI (projects panel: filter chips, sort,
   text search, detail modal, snapshot deltas); the day table is headed
   `<recorded>/<expected> days recorded · N documented gaps`, the same count
-  `--health` gives
+  `--health` gives; under 560 px wide the seven day tiles wrap into two
+  columns, so every day — including a missed one — stays on screen and tappable
+  instead of being pushed off the side
 - `public/projects.html` — generated static export of the project list
 - `data/history.jsonl` — your local per-day history (gitignored, created at
   first log)
