@@ -122,10 +122,12 @@ after 4 attempts` and left only a journal line. The wrapper:
   appends the same line to `data/logger-failures.tsv`, and exits 1;
 - when the keychain window expires it gives up *and writes the day up*: it runs
   `snapshot.js --missed --reason …`, so the day becomes a documented gap. The
-  marker then ends with `recorded <day> as a documented gap (missed-run)`, and
-  the notification says the day is explained rather than reading like an
-  unexplained loss. If that write fails too, the marker says the day could not
-  be written up — it never claims a gap that was not recorded.
+  marker names the spent window (`… for the whole 2700s retry window …`) and
+  then ends with `recorded <day> as a documented gap (missed-run)`, so the
+  attempt count reads as a deadline the login never met. The notification says
+  the day is explained rather than reading like an unexplained loss. If that
+  write fails too, the marker says the day could not be written up — it never
+  claims a gap that was not recorded.
 
 `node snapshot.js --health` reads that marker and reports a failure newer than
 the last successful snapshot (`last run` for a keychain or API failure,

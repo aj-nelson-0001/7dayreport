@@ -222,6 +222,7 @@ exit 1
   // The give-up writes the day up rather than leaving a silent hole.
   const written = await readFile(marker, "utf8");
   assert.match(written, /keyring was locked/, "the marker names why the run failed");
+  assert.match(written, /for the whole 2700s retry window/, "and that the window itself ran out");
   assert.match(written, /documented gap/, "and that the day was written up as one");
   assert.equal(written.trim().split("\n").length, 1, "marker stays one line");
 });
