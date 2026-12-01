@@ -37,6 +37,9 @@ node snapshot.js --health # check logger health (node, auth/API, freshness,
                           # 7-day coverage, last failed run); exit 1 on
                           # API failure, stale history or a recent ABI failure
 node snapshot.js --health --json  # same checks, machine-readable output
+node snapshot.js --missed --reason "..."  # write today up as a documented gap
+                          # (source "missed-run": no session, no numbers); called
+                          # by logger-run.sh when its keychain window expires
 node backfill-streak.js   # fill days the logger missed with streak-derived rows
                           # (activity + streak only — never spend/balance)
 node export-projects.js  # write public/projects.html — a static snapshot of
@@ -116,7 +119,13 @@ after 4 attempts` and left only a journal line. The wrapper:
 - on failure classifies the error — missing shared library, missing binary,
   locked/unreachable keyring, rejected token, anything else — writes a one-line
   marker to `data/logger-last-failure.txt` (`ISO-timestamp<TAB>message`),
-  appends the same line to `data/logger-failures.tsv`, and exits 1.
+  appends the same line to `data/logger-failures.tsv`, and exits 1;
+- when the keychain window expires it gives up *and writes the day up*: it runs
+  `snapshot.js --missed --reason …`, so the day becomes a documented gap. The
+  marker then ends with `recorded <day> as a documented gap (missed-run)`, and
+  the notification says the day is explained rather than reading like an
+  unexplained loss. If that write fails too, the marker says the day could not
+  be written up — it never claims a gap that was not recorded.
 
 `node snapshot.js --health` reads that marker and reports a failure newer than
 the last successful snapshot (`last run` for a keychain or API failure,
@@ -330,7 +339,8 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   exported `projects.json` (read-only, no scan)
 - `snapshot.js` — daily logger CLI (Freebuff state + projects progress row);
   `--health` / `--health --json` checks node, auth/API, history freshness and
-  the last failed run (Node startup or keychain/snapshot)
+  the last failed run (Node startup or keychain/snapshot); `--missed --reason
+  "…"` writes today up as a documented gap (never over a real snapshot)
 - `logger-run.sh` — preflight + run wrapper for cron/systemd (see above);
   waits for the login keyring, retries a keychain failure, and writes
   `data/logger-last-failure.txt` plus a `data/logger-failures.tsv` line when a
@@ -342,10 +352,12 @@ OS keychain (`secret-tool`, service `freebuff-cli`). Overrides:
   no snapshot: streak length derived from the newest real snapshot, `session`
   left null so the day never counts as having spend data
 - a day the logger never captured and the streak cannot reconstruct (the host
-  was off and the keyring stayed locked past every retry) is recorded as
-  `source: "missed-run"` with just `day`, `timeZone`, `reason` and `evidence` —
-  no `session` and no `streak`, so the gap stays visible in the history instead
-  of being invented
+  was off and the keyring stayed locked past every retry) is recorded by
+  `snapshot.js --missed` as `source: "missed-run"` with just `day`, `timeZone`,
+  `reason` and `evidence` — no `session` and no `streak`, so the gap stays
+  visible in the history instead of being invented; the dashboard prints its
+  reason under the day, `--health` lists it as a `documented gap`, and any
+  later successful run replaces the row
 - `7dayreport.sh` — one-shot launcher (snapshot → server if needed → open browser)
 - `public/index.html` — dashboard UI (projects panel: filter chips, sort,
   text search, detail modal, snapshot deltas)

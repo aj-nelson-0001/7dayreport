@@ -5,6 +5,7 @@
  *   node snapshot.js           # capture now, upsert today's row, print summary
  *   node snapshot.js --quiet   # capture, print nothing on success
  *   node snapshot.js --health  # check keychain/API/history freshness (exit 1 if broken)
+ *   node snapshot.js --missed --reason "..."   # write today up as a documented gap
  *
  * Run this once a day (cron/systemd timer — see README) and the report's
  * per-day spend numbers fill in as real history accumulates. Safe to run
@@ -19,6 +20,8 @@
  * A day the logger knows it missed is written to history as
  * `source: "missed-run"` with a reason. --health lists those separately from
  * days nothing explains, so a documented gap is not confused with a hole.
+ * logger-run.sh calls --missed when its keychain retry window expires, so the
+ * day it gave up on is explained instead of reading like an unexplained loss.
  */
 
 import { readFile, stat } from "node:fs/promises";
@@ -28,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import {
   captureSnapshot,
   loadHistory,
+  saveSnapshot,
   totalBalance,
   formatDuration,
   REPORT_DAYS,
@@ -42,6 +46,12 @@ const args = process.argv.slice(2);
 const quiet = args.includes("--quiet");
 const health = args.includes("--health");
 const json = args.includes("--json");
+
+const missed = args.includes("--missed");
+const option = (name) => {
+  const at = args.indexOf(name);
+  return at === -1 ? null : (args[at + 1] ?? null);
+};
 
 const FAILURE_FILE = path.join(path.dirname(HISTORY_FILE), "logger-last-failure.txt");
 // logger-run.sh prefixes its own hints for the two cases it records; anything
@@ -140,6 +150,46 @@ async function checkHealth() {
   };
 }
 
+/**
+ * Write up a day the logger never captured as `source: "missed-run"`.
+ *
+ * The row carries a day, time zone, reason and evidence and nothing else: no
+ * session and no streak, so the report shows an explained gap rather than
+ * inventing spend for a day with no snapshot. A day that already has a real
+ * snapshot is never overwritten — a later run that captures the day replaces
+ * this row through the normal one-row-per-day upsert.
+ */
+export async function recordMissedDay({
+  reason,
+  evidence = null,
+  timeZone = null,
+  file = HISTORY_FILE,
+  now = new Date(),
+} = {}) {
+  const history = await loadHistory(file);
+  const known = [...history.values()]
+    .filter((s) => s && typeof s.timeZone === "string")
+    .sort((a, b) => String(b.day).localeCompare(String(a.day)))[0];
+  const tz =
+    timeZone || known?.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const day = dayKey(now, tz);
+
+  const existing = history.get(day);
+  if (existing && existing.session) {
+    return { written: false, day, timeZone: tz, reason: "already logged today" };
+  }
+
+  // Markers are TAB-separated and notifications are one line, so keep the text
+  // on one line: the reason is prose from a shell wrapper.
+  const text = String(reason ?? "")
+    .replace(/\s+/g, " ")
+    .trim() || `No snapshot: the logger did not capture ${day}.`;
+
+  const row = { day, timeZone: tz, capturedAt: null, source: "missed-run", reason: text, evidence };
+  await saveSnapshot(row, file);
+  return { written: true, day, timeZone: tz, reason: text };
+}
+
 /** One line for a documented gap; --json keeps the full reason. */
 function shortenReason(reason, max = 88) {
   if (!reason) return "no reason recorded";
@@ -209,6 +259,22 @@ if (isMain && health) {
     process.exit(result.ok ? 0 : 1);
   } catch (err) {
     console.error(`health check failed: ${err.message || err}`);
+    process.exit(1);
+  }
+}
+
+if (isMain && missed) {
+  try {
+    const result = await recordMissedDay({
+      reason: option("--reason"),
+      evidence: option("--evidence"),
+    });
+    process.stdout.write(
+      (json ? JSON.stringify(result, null, 2) : `${result.written ? "recorded" : "skipped"} ${result.day} as a documented gap (missed-run)${result.written ? "" : ` — ${result.reason}`}`) + "\n",
+    );
+    process.exit(0);
+  } catch (err) {
+    console.error(`missed-day write failed: ${err.message || err}`);
     process.exit(1);
   }
 }

@@ -186,6 +186,62 @@ exit 0
   await assert.rejects(access(f.marker, fsConstants.F_OK), { code: "ENOENT" });
 });
 
+test("a run that gives up names the day as a documented gap", async (t) => {
+  // The give-up is the one place the wrapper can still reach Node, so it writes
+  // the day up as `missed-run` before recording the failure: the notice then
+  // says the day is explained instead of reading like an unexplained loss.
+  const f = await fixture(t);
+  const gapCall = path.join(f.dir, "gap-call.txt");
+  const node = await stubNode(
+    f.dir,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v26.13.1; exit 0; fi
+if [ "$2" = "--missed" ]; then
+  printf '%s\\n' "$*" > "$GAP_CALL"
+  echo "recorded 2026-12-01 as a documented gap (missed-run)"
+  exit 0
+fi
+echo "keychain lookup failed (attempt 4/4): secret-tool lookup service freebuff-cli failed" >&2
+echo "snapshot failed: Could not read token from keychain after 4 attempts" >&2
+exit 1
+`,
+  );
+
+  const { code, stderr } = await run(f.script, { SEVEN_DAY_NODE: node, GAP_CALL: gapCall });
+
+  assert.equal(code, 1, "the run still fails so the operator is told");
+  const message = (await readFile(f.marker, "utf8")).trim().split("\t").slice(1).join("\t");
+  assert.match(message, /login keyring/, "still names the cause");
+  assert.match(message, /documented gap/, "says the day is explained, not merely lost");
+  assert.match(message, /recorded 2026-12-01/);
+  assert.match(stderr, /documented gap/, "the journal line says it too");
+
+  const call = await readFile(gapCall, "utf8");
+  assert.match(call, /--missed --reason/, "the gap writer is called with a reason");
+  assert.match(call, /login keyring/, "the reason explains what went wrong");
+});
+
+test("a give-up that cannot write the gap says so instead of claiming one", async (t) => {
+  const f = await fixture(t);
+  const node = await stubNode(
+    f.dir,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then echo v26.13.1; exit 0; fi
+if [ "$2" = "--missed" ]; then echo "missed-day write failed: EACCES" >&2; exit 1; fi
+echo "snapshot failed: Could not read token from keychain after 4 attempts" >&2
+exit 1
+`,
+  );
+
+  const { code } = await run(f.script, { SEVEN_DAY_NODE: node });
+
+  assert.equal(code, 1);
+  const message = (await readFile(f.marker, "utf8")).trim().split("\t").slice(1).join("\t");
+  assert.match(message, /could not be written up as a documented gap/);
+  assert.match(message, /EACCES/, "keeps why the write failed");
+  assert.doesNotMatch(message, /recorded .* documented gap/, "never claims a gap it did not write");
+});
+
 test("a broken shared library is recorded as an actionable marker and exit 1", async (t) => {
   const f = await fixture(t);
   const node = await stubNode(f.dir, brokenNode);

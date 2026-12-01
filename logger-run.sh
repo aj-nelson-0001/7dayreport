@@ -180,7 +180,14 @@ while :; do
   esac
 
   if [ "$SECONDS" -ge "$deadline" ]; then
-    record_failure "$(snapshot_hint "$err")"
+    # The day is lost: write it up as a documented gap (source "missed-run")
+    # so --health and both dashboards show an explained missed day instead of
+    # an unexplained hole. A later run that captures the day replaces the row.
+    gap_reason="No snapshot: the login keyring was locked, or not yet on the session bus, for the whole ${KEYCHAIN_WINDOW}s retry window, so the run gave up (last error: $err)."
+    if gap_out="$("$NODE" "$SNAPSHOT" --missed --reason "$gap_reason" --evidence "journalctl --user -u 7dayreport-log.service" 2>&1)"; then
+      record_failure "$(snapshot_hint "$err") — $(one_line "$gap_out"), so the report shows an explained missed day"
+    fi
+    record_failure "$(snapshot_hint "$err") — the day could not be written up as a documented gap: $(one_line "$gap_out")"
   fi
   echo "7dayreport logger: keychain unavailable (attempt ${attempt}), retrying in ${SNAPSHOT_DELAY}s (for up to ${KEYCHAIN_WINDOW}s after start)" >&2
   wait_for_secret_service || true
